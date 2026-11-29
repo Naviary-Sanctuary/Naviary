@@ -49,6 +49,31 @@ func main() {
     print(wideValues[0][0])
     print(wideValues[0][1])
     print(wideValues[0][2])
+
+    mask := 1
+    mask <<= 4
+    mask |= 3
+    mask ^= 7
+    mask &= 31
+    mask >>= 1
+    mask **= 2
+    print(mask)
+    print(~bottom8)
+    print(bottom8 >>> 7)
+    print(bottom16 >> 15)
+    print(wideMinimum() >>> 63)
+    print(1 + 2 << 2)
+    print(-2 ** 2)
+    print(2 ** 3 ** 2)
+    let pattern: i8[] = [-1]
+    const count: i64 = 1
+    pattern[0] >>>= count
+    print(pattern[0])
+    let chained: i16 = 1
+    let other: i16 = 2
+    chained += other **= 3
+    print(chained)
+    print(other)
 }
 
 func wideMinimum() -> i64 {(-9223372036854775808);}

@@ -23,7 +23,7 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in flock width classes; do
+for sample in flock width classes strings; do
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
     if [ "$sample" = classes ]; then
         NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
@@ -44,7 +44,7 @@ for sample in flock width classes; do
     cmp "$work/expected" "$work/actual"
 done
 
-"${NAVIARY_PYTHON:-python3}" "$base/check_class_errors.py" "$seed_compiler" "$work/stage3" "$work"
+"${NAVIARY_PYTHON:-python3}" "$base/check_diagnostics.py" "$seed_compiler" "$work/stage3" "$work"
 
 for test in type name arity totality mutation range upper lower small_upper small_lower short_upper short_lower wide_upper wide_lower; do
     case "$test" in
@@ -83,7 +83,7 @@ for source in 'func main() { print(2147483648) }' 'func value(n: int) -> i32 {n}
     "$work/stage3" < "$work/target.navi" > /dev/null 2>&1 || stage_status=$?
     test "$seed_status" -eq "$stage_status"
 done
-echo "Stages 1, 2 and 3 produced identical C and native binaries. All three native samples matched the seed compiler. Class GC and rejection checks passed. Both compilers rejected fourteen invalid programs."
+echo "Stages 1, 2 and 3 produced identical C and native binaries. All native samples matched the seed compiler. Class GC and rejection checks passed. Both compilers rejected fourteen invalid programs."
 
 mkdir -p "$work/src/nest" "$work/reference-run" "$work/bootstrap-run"
 cat > "$work/src/nest/bird.nv" <<'NAVI'

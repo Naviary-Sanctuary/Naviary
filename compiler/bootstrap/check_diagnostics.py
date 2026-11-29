@@ -1,4 +1,4 @@
-"""Compare the seed and bootstrap diagnostics for the same source bytes."""
+"""Compare seed and bootstrap diagnostics for identical input bytes."""
 from pathlib import Path
 import subprocess
 import sys
@@ -29,3 +29,14 @@ for number, (seed_error, stage_error, program) in enumerate([(b"", b"", control)
                  f"expected {stage_error!r}, stderr {stage.stderr!r}, source {program!r}")
 
 print(f"Both compilers accepted the valid class control and diagnosed all {len(cases)} invalid sources.")
+
+for invalid in (b"\xc0\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xe2\x82"):
+    program = b'// ' + invalid
+    source.write_bytes(program)
+    reference = subprocess.run([seed, "check", source], capture_output=True, timeout=30)
+    stage = subprocess.run([bootstrap], input=program, capture_output=True, timeout=30)
+    if (reference.returncode != 1 or b"UTF-8" not in reference.stderr
+            or stage.returncode != 1 or b"invalid UTF-8 source" not in stage.stderr):
+        sys.exit(f"Invalid UTF-8 {invalid.hex()}, seed {reference.returncode} {reference.stderr!r}, "
+                 f"bootstrap {stage.returncode} {stage.stderr!r}")
+print("Both compilers rejected malformed UTF-8 in the source stream.")

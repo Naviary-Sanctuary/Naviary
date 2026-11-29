@@ -1,0 +1,22 @@
+import std.strings.{trim, toUpper, toLower, contains, split, length, join};
+
+// 앵무새 이름을 유니코드 스칼라 단위로 다룹니다.
+func main() {
+    const name = "리오🦜"
+    print("Hello, {name}!")
+    print(length(name))
+    print(name.at(2))
+    print("  İ𐐨 ".trim().toLower())
+    print(toUpper("𐐨ß"))
+    print(toLower(trim("  RIO  ")))
+    print(contains(name,"오"))
+    print(join(split(name,""),"·"))
+    print(join("α:β".split(":"),"/"))
+    print(join([],","))
+    print("first
+second")
+    print("??/ ??= \{braces\}")
+    const digits = "\07"
+    print(digits.length())
+    print(digits.at(1))
+}

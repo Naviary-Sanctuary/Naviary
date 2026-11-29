@@ -24,7 +24,7 @@ for %%S in (1 2 3) do (
     call :stage %%S
     if errorlevel 1 goto done
 )
-for %%S in (flock width classes) do (
+for %%S in (flock width classes strings) do (
     "%compiler%" build %%S.navi -o "%work%\reference.exe"
     if errorlevel 1 goto done
     "%work%\stage3.exe" < %%S.navi > "%work%\sample.c"
@@ -42,9 +42,9 @@ for %%S in (flock width classes) do (
     endlocal
 )
 if not defined NAVIARY_PYTHON set "NAVIARY_PYTHON=python"
-"%NAVIARY_PYTHON%" "%sources%check_class_errors.py" "%compiler%" "%work%\stage3.exe" "%work%"
+"%NAVIARY_PYTHON%" "%sources%check_diagnostics.py" "%compiler%" "%work%\stage3.exe" "%work%"
 if errorlevel 1 goto done
-echo Three Windows bootstrap stages produced identical C and EXE bytes. All three samples matched the seed byte for byte.
+echo Three Windows bootstrap stages produced identical C and EXE bytes. All samples matched the seed byte for byte.
 :done
 set "result=%errorlevel%"
 popd

@@ -464,6 +464,17 @@ int main(int argc, char **argv) {
         assert(na_field(na_field(shared[STACK_ROOTS - 1], 0), 0).as.i == pass);
     }
     memset(shared, 0, STACK_ROOTS * sizeof *shared);
+    na_collect(true);
+    assert(na_stats().objects == 0);
+    // Mark-start can observe an empty heap. Allocations born during that cycle remain live.
+    size_t completed = na_stats().major_cycles;
+    na_request_major();
+    shared[STACK_ROOTS - 1] = na_object(NULL, 0, 1);
+    na_set_field(shared[STACK_ROOTS - 1], 0, na_int(789));
+    while (na_stats().major_cycles == completed) { na_safepoint(); sched_yield(); }
+    assert(na_stats().objects == 1);
+    assert(na_field(shared[STACK_ROOTS - 1], 0).as.i == 789);
+    shared[STACK_ROOTS - 1] = na_nil();
     na_enter_local(&caller, frozen, STACK_ROOTS, NULL);
     for (size_t i = 0; i < STACK_ROOTS; i++) {
         frozen[i] = na_object(NULL, 0, 1);

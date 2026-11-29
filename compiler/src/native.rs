@@ -271,7 +271,7 @@ impl Native {
         let init = (0..ast.constants.len())
             .map(|i| format!("global{i}(na_nil(),NULL);"))
             .collect::<String>();
-        let streams = "\n#ifdef _WIN32\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\n";
+        let streams = "\n#ifdef _WIN32\n_setmode(_fileno(stdin),_O_BINARY);\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\n";
         if ast.library {
             let count = ast.constants.len();
             writeln!(native.program, r#"static NaFrame na_embedding_globals;

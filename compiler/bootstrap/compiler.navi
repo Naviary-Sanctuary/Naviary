@@ -11,6 +11,9 @@ const owners: string[] = []
 const current: string[] = [""]
 
 const cursor: int[] = [0]
+// A nested type consumes one closing angle at a time from tokens such as >>=.
+const anglePosition: int[] = [-1]
+const angleRemainder: string[] = [""]
 const locals: string[][] = []
 const active: int[] = [0]
 const globals: string[][] = []
@@ -34,6 +37,14 @@ const code: string[] = []
 const lines: int[] = [0]
 const intIs32: bool[] = [false]
 // Name, widening rank, bit width, positive maximum, negative magnitude limit and C ABI spelling.
+const libraryCalls: string[][] = [
+    ["std.io.readFile","Result<string,string>","string"],
+    ["std.io.writeFile","Result<bool,string>","string","string"],
+    ["std.strings.trim","string","string"], ["std.strings.toUpper","string","string"],
+    ["std.strings.toLower","string","string"], ["std.strings.contains","bool","string","string"],
+    ["std.strings.split","string[]","string","string"], ["std.strings.length","int","string"],
+    ["std.strings.join","string","string[]","string"]
+]
 const integers: string[][] = [
     ["i8","1","8","127","128","int8_t"],
     ["i16","2","16","32767","32768","int16_t"],
@@ -41,10 +52,14 @@ const integers: string[][] = [
     ["i64","4","64","9223372036854775807","9223372036854775808","int64_t"]
 ]
 
-func peek() -> string { return tokens[cursor[0]] }
+func peek() -> string {
+    if anglePosition[0] == cursor[0] {return angleRemainder[0]}
+    return tokens[cursor[0]]
+}
 func consume() -> string {
     const t = peek()
     if t == "$end" { panic("unexpected end of input") }
+    anglePosition[0] = -1
     cursor[0] = cursor[0] + 1
     return t
 }
@@ -69,7 +84,14 @@ func readType() -> string {
         const ok = readType()
         need(",")
         const error = readType()
-        need(">")
+        const closing = peek()
+        if closing.length() > 1 && closing.at(0) == ">" {
+            let rest = ""
+            let i = 1
+            while i < closing.length() {rest = rest + closing.at(i); i = i + 1}
+            anglePosition[0] = cursor[0]
+            angleRemainder[0] = rest
+        } else {need(">")}
         t = "Result<" + ok + "," + error + ">"
     } else if find(integers,integers.length(),t).length() == 0 && t != "bool" && t != "string" && t != "void" {
         while take(".") {t = t + "." + identifier()}
@@ -415,13 +437,18 @@ func temporary(code: string, ty: string) -> string[] {
     return value
 }
 func precedence(op: string) -> int {
-    if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" {return 1}
-    if op == "||" {return 2}
-    if op == "&&" {return 3}
-    if op == "==" || op == "!=" {return 5}
-    if op == "<" || op == "<=" || op == ">" || op == ">=" {return 6}
-    if op == "+" || op == "-" {return 7}
-    if op == "*" || op == "/" || op == "%" {return 8}
+    if " = += -= *= /= %= **= &= |= ^= <<= >>= >>>= ".contains(" " + op + " ") {return 1}
+    if op == "||" {return 4}
+    if op == "&&" {return 5}
+    if op == "|" {return 7}
+    if op == "^" {return 8}
+    if op == "&" {return 9}
+    if op == "==" || op == "!=" {return 10}
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {return 11}
+    if op == "<<" || op == ">>" || op == ">>>" {return 13}
+    if op == "+" || op == "-" {return 14}
+    if op == "*" || op == "/" || op == "%" {return 15}
+    if op == "**" {return 16}
     return 0
 }
 func call(name: string, spelling: string, receiver: string, slot: string) -> string[] {
@@ -549,11 +576,14 @@ func call(name: string, spelling: string, receiver: string, slot: string) -> str
         }
         panic("wrong argument count for "+spelling+" or no matching parameter list")
     }
+    const library = find(libraryCalls,libraryCalls.length(),name)
     let args: string[][] = []
     if !take(")") {
         let done = false
         while !done {
-            args.append(expression(1, false, "", false))
+            let hint = ""
+            if args.length()+2 < library.length() {hint = library[args.length()+2]}
+            args.append(expression(1, false, hint, false))
             done = take(")")
             if !done {need(",")}
         }
@@ -565,20 +595,18 @@ func call(name: string, spelling: string, receiver: string, slot: string) -> str
         compatible("string",args[0][0],"")
         return temporary("na_builtin(\"panic\",(NaValue[])\{"+args[0][1]+"\},1)","$never")
     }
-    if name == "std.io.readFile" || name == "std.io.writeFile" {
-        let count = 1
-        let ty = "Result<string,string>"
-        if name == "std.io.writeFile" {count = 2; ty = "Result<bool,string>"}
+    if library.length() > 0 {
+        const count = library.length()-2
         if args.length() != count {panic("wrong argument count for " + spelling)}
         let values = ""
         let i = 0
         while i < count {
-            compatible("string", args[i][0],"")
+            compatible(library[i+2],args[i][0],"")
             if i > 0 {values = values + ","}
             values = values + args[i][1]
             i = i + 1
         }
-        return temporary("na_builtin(\"" + name + "\",(NaValue[])\{" + values + "\}," + toString(count) + ")", ty)
+        return temporary("na_builtin(\"" + name + "\",(NaValue[])\{" + values + "\}," + toString(count) + ")",library[1])
     }
     panic("unknown function " + spelling)
     return []
@@ -669,8 +697,8 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
         value[0] = itemType + "[]"
         return value
     }
-    if t == "!" || t == "-" || t == "+" {
-        const v = expression(9, false, "", false)
+    if t == "!" || t == "~" || t == "-" || t == "+" {
+        const v = expression(17, false, "", false)
         if t == "!" {compatible("bool",v[0],"")} else {compatible("$integer",v[0],"")}
         let code = "na_unary(\"" + t + "\"," + v[1] + ")"
         const width = find(integers,integers.length(),v[0])
@@ -786,7 +814,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
         }
         if discard {while tokens[end] == ";" {end = end + 1}}
         const next = tokens[end]
-        if next == "." || next == "[" || next == "as" && minimum <= 4 || precedence(next) >= minimum || discard && next != "\}" {atomHint = ""}
+        if next == "." || next == "[" || next == "as" && minimum <= 6 || precedence(next) >= minimum || discard && next != "\}" {atomHint = ""}
         if operandOnly && (token == "match" || token == "[") {atomHint = ""}
     }
     let left = atom(discard && atomHint == "", atomHint, operandOnly)
@@ -830,6 +858,17 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 need(")")
                 if left[0] != "string" {element(left[0])}
                 left = temporary("na_length("+left[1]+")","int")
+            } else if left[0] == "string" && method != "at" {
+                const lib = find(libraryCalls,libraryCalls.length(),"std.strings."+method)
+                if lib.length()==0 || lib[2]!="string" {panic("unknown string method "+method)}
+                let values = left[1]
+                if lib.length()==4 {
+                    const arg = expression(1,false,lib[3],false)
+                    compatible(lib[3],arg[0],"")
+                    values = values + "," + arg[1]
+                }
+                need(")")
+                left = temporary("na_builtin(\"string."+method+"\",(NaValue[])\{"+values+"\},"+toString(lib.length()-2)+")",lib[1])
             } else {
                 let expected = ""
                 if method == "append" {expected = element(left[0])}
@@ -842,13 +881,9 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                     compatible("string",left[0],"")
                     compatible("int",arg[0],"")
                     left = temporary("na_index("+left[1]+","+arg[1]+")","string")
-                } else if method == "contains" {
-                    compatible("string",left[0],"")
-                    compatible("string",arg[0],"")
-                    left = temporary("na_builtin(\"string.contains\",(NaValue[])\{"+left[1]+","+arg[1]+"\},2)","bool")
                 } else {panic("unknown method " + method)}
             }
-        } else if minimum <= 4 && take("as") {
+        } else if minimum <= 6 && take("as") {
             const dest = readType()
             compatible("$integer",dest,"")
             compatible("$integer",left[0],"")
@@ -857,24 +892,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             else {left[0]=dest; left[2]=""}
         } else if precedence(peek()) >= minimum {
             const op = consume()
-            if precedence(op) == 1 {
-                let right = expression(1, false, left[0], false)
-                compatible(left[0],right[0],"")
-                if op != "=" {
-                    if left[0] != "string" || op != "+=" {compatible("$integer",left[0],"")}
-                    let operation = "na_binary(\""+op.at(0)+"\","+left[1]+","+right[1]+")"
-                    const width = find(integers,integers.length(),left[0])
-                    if width.length()>0 && width[2]!="64" {operation="na_number_cast("+operation+","+width[2]+")"}
-                    right = temporary(operation,left[0])
-                }
-                if left[2] == "let" {writeInstruction(left[3]+"="+right[1]+";")}
-                else if left[2] == "mut" {writeInstruction("na_set_field("+left[3]+","+left[4]+","+right[1]+");")}
-                else if left[2] == "index" {writeInstruction("na_set_index("+left[3]+","+left[4]+","+right[1]+");")}
-                else {panic("assignment requires a mutable variable or array index")}
-                right[0] = left[0]
-                right[2] = ""
-                left = right
-            } else if op == "&&" || op == "||" {
+            if op == "&&" || op == "||" {
                 compatible("bool",left[0],"")
                 const result = temporary(left[1],"bool")
                 if op == "&&" {writeInstruction("if("+result[1]+".as.i)\{")}
@@ -884,19 +902,52 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 writeInstruction(result[1]+"="+right[1]+";\}")
                 left = result
             } else {
-                const right = expression(precedence(op)+1, false, left[0], true)
-                let ty = compatible(left[0],right[0],"common")
-                if ty == "void" {panic("void operand")}
-                if op == "==" || op == "!=" {ty = "bool"}
-                else if op == "<" || op == "<=" || op == ">" || op == ">=" {
-                    if ty != "string" {compatible("$integer",ty,"")}
-                    ty = "bool"
-                } else if op != "+" || ty != "string" {compatible("$integer",ty,"")}
-                let code = "na_binary(\""+op+"\","+left[1]+","+right[1]+")"
-                const width = find(integers,integers.length(),ty)
-                if ty != "int" && width.length() > 0 && width[2] != "64" {code = "na_number_cast("+code+","+width[2]+")"}
-                left = temporary(code,ty)
-                if ty == "int" {writeInstruction("if(sizeof(intptr_t)==4)"+left[1]+"=na_number_cast("+left[1]+",32);")}
+                const assignment = precedence(op) == 1
+                let operation = op
+                let next = precedence(op) + 1
+                if assignment || op == "**" {next = next - 1}
+                let right = expression(next, false, left[0], !assignment)
+                if assignment && op != "=" {
+                    operation = ""
+                    let i = 0
+                    while i < op.length()-1 {operation = operation + op.at(i); i = i + 1}
+                }
+                if op != "=" {
+                    const shift = operation == "<<" || operation == ">>" || operation == ">>>"
+                    let ty = left[0]
+                    if shift {
+                        compatible("$integer",left[0],"")
+                        compatible("$integer",right[0],"")
+                    } else {
+                        ty = compatible(left[0],right[0],"common")
+                        if ty == "void" {panic("void operand")}
+                        if operation == "==" || operation == "!=" {ty = "bool"}
+                        else if operation == "<" || operation == "<=" || operation == ">" || operation == ">=" {
+                            if ty != "string" {compatible("$integer",ty,"")}
+                            ty = "bool"
+                        } else if operation != "+" || ty != "string" {compatible("$integer",ty,"")}
+                    }
+                    const width = find(integers,integers.length(),ty)
+                    let code = "na_binary(\""+operation+"\","+left[1]+","+right[1]+")"
+                    if shift {
+                        let bits = width[2]
+                        if ty == "int" {bits = "(unsigned)(sizeof(intptr_t)*8)"}
+                        code = "na_shift_width(\""+operation+"\","+left[1]+","+right[1]+","+bits+")"
+                    }
+                    if ty != "int" && width.length() > 0 && width[2] != "64" {code = "na_number_cast("+code+","+width[2]+")"}
+                    right = temporary(code,ty)
+                    if ty == "int" {writeInstruction("if(sizeof(intptr_t)==4)"+right[1]+"=na_number_cast("+right[1]+",32);")}
+                }
+                if assignment {
+                    compatible(left[0],right[0],"")
+                    if left[2] == "let" {writeInstruction(left[3]+"="+right[1]+";")}
+                    else if left[2] == "mut" {writeInstruction("na_set_field("+left[3]+","+left[4]+","+right[1]+");")}
+                    else if left[2] == "index" {writeInstruction("na_set_index("+left[3]+","+left[4]+","+right[1]+");")}
+                    else {panic("assignment requires a mutable variable or array index")}
+                    right[0] = left[0]
+                    right[2] = ""
+                }
+                left = right
             }
         } else {more = false}
     }
@@ -970,13 +1021,16 @@ func block(resultType: string, tail: bool) -> bool {
                 }
                 i=i+1
             }
-        } else if peek() == "let" || peek() == "const" {
-            const mode = consume()
+        } else if peek() == "let" || peek() == "const" || tokens[cursor[0]+1] == ":=" {
+            const short = tokens[cursor[0]+1] == ":="
+            let mode = "let"
+            if !short {mode = consume()}
             const name = identifier()
             let ty = ""
-            if take(":") {ty = readType()}
+            if !short && take(":") {ty = readType()}
             let init: string[] = []
-            if take("=") {init = expression(1, false, ty, false)}
+            if short {need(":="); init = expression(1,false,"",false)}
+            else if take("=") {init = expression(1, false, ty, false)}
             else if mode == "let" && ty.length() > 1 && ty.at(ty.length()-1) == "?" {init = temporary("na_nil()",ty)}
             else {panic("binding requires an initializer")}
             if ty == "" {ty = init[0]}
@@ -1273,7 +1327,7 @@ func emit() {
     enclosing[0]=""
     const mainSig=find(functions,functions.length(),"main")
     if mainSig.length()!=3 || mainSig[2]!="native" || mainSig[1]!="int" && mainSig[1]!="void" {panic("invalid entry point")}
-    print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")
+    print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdin),_O_BINARY);\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")
     active[0]=0
     let i=0
     while i<initTokens.length() {
@@ -1305,8 +1359,18 @@ func main() {
     print("#define NA_LABEL_RAW(x) #x")
     print("#define NA_LABEL(x) NA_LABEL_RAW(x)")
     exports.append(["std.io", "std.io", "module", "std", "io"])
-    exports.append(["std.io.readFile", "std.io.readFile", "item", "std.io", "readFile"])
-    exports.append(["std.io.writeFile", "std.io.writeFile", "item", "std.io", "writeFile"])
+    exports.append(["std.strings", "std.strings", "module", "std", "strings"])
+    let builtin = 0
+    while builtin < libraryCalls.length() {
+        const full = libraryCalls[builtin][0]
+        let module = "std.strings"
+        if full.contains("std.io.") {module = "std.io"}
+        let member = ""
+        let i = module.length()+1
+        while i < full.length() {member = member + full.at(i); i = i+1}
+        exports.append([full,full,"item",module,member])
+        builtin = builtin+1
+    }
     declare("")
     checking[0] = true
     print("static NaValue g["+toString(globals.length()+1)+"];")

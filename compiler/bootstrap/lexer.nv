@@ -11,6 +11,7 @@ export func lex(path: string) {
     if path != "" {
         source = match readFile(path) {Ok(text) => text, Err(reason) => panic(path + ": " + reason)}
     }
+    const operators = " -> => == != <= >= && || :: := ?? ** << >> >>> += -= *= /= %= **= &= |= ^= <<= >>= >>>= "
     const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
     let i = 0
     let word = ""
@@ -18,6 +19,9 @@ export func lex(path: string) {
     let escaped = false
     let comment = false
     let name = false
+    let remaining = 0
+    let low = 128
+    let high = 191
     let line = 1
     let tokenLine = 1
     let depth = 0
@@ -29,23 +33,54 @@ export func lex(path: string) {
         let ch = ""
         if path == "" {
             const c = getchar()
+            if remaining > 0 {
+                if c < low || c > high {panic("invalid UTF-8 source")}
+                remaining = remaining - 1
+                low = 128
+                high = 191
+            } else if c >= 128 {
+                if c < 194 || c > 244 {panic("invalid UTF-8 source")}
+                if c < 224 {remaining = 1}
+                else if c < 240 {remaining = 2}
+                else {remaining = 3}
+                if c == 224 {low = 160}
+                if c == 237 {high = 159}
+                if c == 240 {low = 144}
+                if c == 244 {high = 143}
+            }
+            if c >= 127 || c >= 0 && c < 32 && c != 9 && c != 10 && c != 13 {
+                if quoted && !escaped {
+                    // Fixed-width C octal escapes preserve the UTF-8 bytes before any following digits.
+                    word = word + "\\" + toString(c / 64) + toString(c / 8 % 8) + toString(c % 8)
+                } else if !comment {panic("invalid non-ASCII token")}
+                continue
+            }
             if c >= 32 && c < 127 {ch = glyphs.at(c as int - 32)}
             else if c == 9 {ch = "\t"}
             else if c == 10 {ch = "\n"}
             else if c == 13 {ch = "\r"}
-            else if c >= 0 {panic("bootstrap sources must be ASCII")}
         } else if i < source.length() {
             ch = source.at(i)
             i = i + 1
-            if !glyphs.contains(ch) && ch != "\t" && ch != "\n" && ch != "\r" {panic("bootstrap sources must be ASCII")}
+            if !glyphs.contains(ch) && ch != "\t" && ch != "\n" && ch != "\r" {
+                if quoted && !escaped {
+                    if ch == "\0" {word = word + "\\000"}
+                    else {word = word + ch}
+                }
+                else if !comment {panic("invalid non-ASCII token")}
+                continue
+            }
         }
         if ch == "\n" {line = line + 1}
         if quoted {
-            if ch == "" || !glyphs.contains(ch) {panic("invalid string literal in bootstrap input")}
+            if ch == "" {panic("unterminated string literal")}
             if escaped {
                 if !"\"\\nrt0\{\}".contains(ch) {panic("invalid string escape")}
-                if ch != "\{" && ch != "\}" {word = word + "\\"}
-                word = word + ch
+                if ch == "0" {word = word + "\\000"}
+                else {
+                    if ch != "\{" && ch != "\}" {word = word + "\\"}
+                    word = word + ch
+                }
                 escaped = false
             } else if ch == "\\" {escaped = true}
             else if ch == "\{" {
@@ -60,7 +95,11 @@ export func lex(path: string) {
                 quoted = false
             }
             else {
-                word = word + ch
+                if ch == "\n" {word = word + "\\n"}
+                else if ch == "\r" {word = word + "\\r"}
+                else if ch == "\t" {word = word + "\\t"}
+                else if ch == "?" {word = word + "\\?"}
+                else {word = word + ch}
                 if ch == "\"" {
                     tokens.append(word)
                     if braces[depth-1] >= 0 {tokens.append(")")}
@@ -79,12 +118,8 @@ export func lex(path: string) {
         if word != "" {
             if ch != "" && name && letters.contains(ch) {word = word + ch; continue}
             if word == "/" && ch == "/" {word = ""; comment = true; continue}
-            const comparison = ch == "=" && ("!=<>+-*/%".contains(word) && word.length() == 1)
-            const arrow = ch == ">" && (word == "-" || word == "=")
-            const doubled = word == ch && ("&|:?".contains(word) && word.length() == 1)
-            if comparison || arrow || doubled {
-                tokens.append(word + ch)
-                word = ""
+            if !name && ch != "" && operators.contains(" " + word + ch + " ") {
+                word = word + ch
                 continue
             }
             tokens.append(word)
