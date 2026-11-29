@@ -1745,7 +1745,7 @@ mod tests {
 
     #[test]
     fn parses_roadmap_examples_as_written() {
-        let roadmap = include_str!("../../spec/roadmap.md");
+        let roadmap = include_str!("../../spec/roadmap.md").replace("\r\n", "\n");
         let mut count = 0;
         for example in roadmap.split("```navi\n").skip(1) {
             let sample = example.split("```").next().unwrap();

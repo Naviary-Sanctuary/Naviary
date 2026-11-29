@@ -56,10 +56,9 @@ jobs:
       - name: Build and check the release compiler
         id: build
         run: |
-          set -eu
+          set -euo pipefail
           dir=build/native-qualification
           cargo build --release --locked --manifest-path compiler/Cargo.toml --target-dir "$dir"
-          cargo test --release --locked --manifest-path compiler/Cargo.toml --target-dir "$dir"
           if [[ "$RUNNER_OS" == Windows ]]; then
             cli="$dir/$CARGO_BUILD_TARGET/release/naviary.exe"
             python=python
@@ -67,7 +66,12 @@ jobs:
             cli="$dir/release/naviary"
             python=python3
           fi
-          "$python" compiler/tests/spec_conformance.py "$cli"
+          for pass in 1 2 3; do
+            echo "Verification pass $pass"
+            cargo test --release --locked --manifest-path compiler/Cargo.toml --target-dir "$dir"
+            "$python" compiler/tests/spec_conformance.py "$cli" | tee "$dir/probes-$pass.log"
+            cmp "$dir/probes-1.log" "$dir/probes-$pass.log"
+          done
           echo "NAVIARY_EXE=$cli" >> "$GITHUB_ENV"
           echo "NAVIARY_PYTHON=$python" >> "$GITHUB_ENV"
           rustc -vV

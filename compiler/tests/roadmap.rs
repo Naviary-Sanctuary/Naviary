@@ -3,7 +3,7 @@ use std::{env, fs, process::Command};
 
 #[test]
 fn every_roadmap_example_compiles_and_runs_natively() {
-    let specifications = include_str!("../../spec/roadmap.md");
+    let specifications = include_str!("../../spec/roadmap.md").replace("\r\n", "\n");
     let examples: Vec<_> = specifications
         .split("```navi\n")
         .skip(1)
