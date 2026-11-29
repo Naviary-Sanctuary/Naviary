@@ -1,4 +1,5 @@
 """Run feature probes for spec/README.md against the public Naviary executable."""
+import argparse
 import os
 from pathlib import Path
 import re
@@ -6,7 +7,17 @@ import subprocess
 import sys
 import tempfile
 
-cli = Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", type=Path)
+parser.add_argument("--bootstrap-report", nargs=2, metavar=("RUNTIME", "OUTPUT"), type=Path,
+                    help="inventory the standalone stage using its C runtime and save every result")
+options = parser.parse_args()
+cli = options.compiler.resolve(strict=True)
+if options.bootstrap_report:
+    runtime, report = (p.resolve() for p in options.bootstrap_report)
+    log = report.open("w", encoding="utf-8", newline="\n")
+else:
+    log = sys.stdout
 readme = (Path(__file__).resolve().parents[2] / "spec/README.md").read_text(encoding="utf-8")
 blocks = re.findall(r"^`{3}(?:naviary)?\n(.*?)^`{3}$", readme, re.MULTILINE | re.DOTALL)
 builder, chain = blocks[28].split("// Usage")
@@ -156,7 +167,7 @@ invalid = [
     ("10.annotated", "", 'let n:int="x"', "expected int"),
     ("11.nonoptional", "", "let n:int", "initializer"),
     ("11.const-default", "", "const n:string?", "initializer"),
-    ("26.abstract-new", "abstract class A{abstract func f()}", "let a=A()", "abstract"),
+    ("26.abstract-new", "abstract class A{abstract func f()}", "let a=A()", "cannot instantiate abstract type"),
     ("32.exhaustive", "", 'print(match true {true=>1})', "non-exhaustive"),
     ("34.optional-try", 'func f(n:int?)->Result<int,string>{Ok(n?)}', "print(1)", "Result operand"),
     ("34.outside-result", "func f()->Result<int,string>{Ok(1)}", "let n=f()?", "enclosing Result"),
@@ -196,23 +207,59 @@ with tempfile.TemporaryDirectory() as tmp:
         ("23.nil-numeric-cast", "", "let maybe:int?;let n=maybe as int;print(n)", "invalid type cast"),
     ]
     errors = {entry[0] for entry in runtime_errors}
-    assert {int(entry[0][:2]) for entry in [*cases, *invalid, *runtime_errors]} == set(range(1, len(blocks) + 1))
+    if {int(entry[0][:2]) for entry in [*cases, *invalid, *runtime_errors]} != set(range(1, len(blocks) + 1)):
+        sys.exit("The conformance suite must exercise every source block in the language specification")
+    run_options = dict(cwd=root, capture_output=True, encoding="utf-8",
+                       env={**os.environ, "NAVIARY_GC_THRESHOLD": "1"}, timeout=20)
     for name, declarations, body, expected in [*cases, *invalid, *runtime_errors]:
         source.write_text(declarations + "\nfunc main(){\n" + body + "\n}\n", encoding="utf-8")
         command = "check" if name in diagnostics else "run"
-        result = subprocess.run([cli, command, source], cwd=root, capture_output=True, encoding="utf-8",
-                                env={**os.environ, "NAVIARY_GC_THRESHOLD": "1"}, timeout=20)
+        if options.bootstrap_report:
+            result = subprocess.run([cli], input=source.read_text(encoding="utf-8"), **run_options)
+            # The stage writes generated C to stdout, including partial output on a rejected source.
+            if command == "check" or result.returncode:
+                result.stdout = ""
+            if name in errors and result.returncode:
+                failures += 1
+                print("GAP ", name, f"rejected before execution: {result.stderr.strip()}", file=log)
+                continue
+            if command == "run" and result.returncode == 0:
+                app = Path(tmp) / ("sample.exe" if os.name == "nt" else "sample")
+                link = ["-Wl,-Bstatic,-lwinpthread,-Bdynamic"] if os.name == "nt" else []
+                native = subprocess.run([os.environ.get("CLANG") or os.environ.get("CC") or "clang",
+                                         "-std=c11", "-O2", "-Wall", "-Werror", "-I"+str(runtime),
+                                         "-x", "c", "-", "-x", "none", runtime/"libnaviary_runtime.a",
+                                         *link, "-pthread", "-lm", "-o", app], input=result.stdout, **run_options)
+                if native.returncode:
+                    failures += 1
+                    print("GAP ", name, f"native build failed: {native.stderr.strip()}", file=log)
+                    continue
+                result = subprocess.run([app], **run_options)
+        elif name in errors:
+            checked = subprocess.run([cli, "check", source], **run_options)
+            if checked.returncode:
+                failures += 1
+                detail = checked.stderr.strip().replace(str(root.resolve()) + "/", "")
+                print("GAP ", name, f"rejected before execution: {detail}", file=log)
+                continue
+        if not options.bootstrap_report:
+            result = subprocess.run([cli, command, source], **run_options)
         if name in diagnostics or name in errors:
             passed = result.returncode == 1 and expected in result.stderr and not result.stdout
         else:
             passed = result.returncode == 0 and result.stdout == expected
         if passed:
-            print("PASS", name)
+            print("PASS", name, file=log)
         else:
             failures += 1
             detail = result.stderr.strip().replace(str(root.resolve()) + "/", "")
             if not detail and name in diagnostics:
                 detail = "checker accepted a program that should be rejected"
-            print("GAP ", name, detail or f"exit {result.returncode}, stdout {result.stdout!r}, expected {expected!r}")
-    print(f"{len(cases) + len(invalid) + len(runtime_errors)} probes, {failures} gaps")
-    sys.exit(1 if failures else 0)
+            print("GAP ", name, detail or f"exit {result.returncode}, stdout {result.stdout!r}, expected {expected!r}", file=log)
+    total = len(cases) + len(invalid) + len(runtime_errors)
+    print(f"{total} probes, {failures} gaps", file=log)
+    if options.bootstrap_report:
+        log.close()
+        print(f"Self-hosted conformance inventory recorded {total} probes and {failures} gaps.")
+    else:
+        sys.exit(1 if failures else 0)

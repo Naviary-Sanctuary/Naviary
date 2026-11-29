@@ -1,0 +1,32 @@
+function main: duplicate tuple field	duplicate tuple field	func main(){let a=(x:1,x:2)}
+function main: duplicate tuple field	duplicate tuple field	func main(){let a:(x:int,x:int)=(x:1,y:2)}
+function main: tuple field cannot be void	tuple field cannot be void	func main(){let a=(x:1,print(2))}
+function main: void cannot be used as a value type	tuple field cannot be void	func main(){let a:(int,void)=(x:1,z:2)}
+function main: expected (int, string), found (int, int)	expected string, found int	func main(){let a:(int,string)=(1,2)}
+function main: expected (x: int, y: int), found (int, int)	expected (x:int,y:int), found (int,int)	func main(){let a:(x:int,y:int)=(1,2)}
+function main: expected (x: int, y: int), found (y: int, x: int)	expected (x:int,y:int), found (y:int,x:int)	func main(){let a:(x:int,y:int)=(y:1,x:2)}
+function main: expected (int, int), found (one: int)	expected (int,int), found (one:int)	func main(){let a:(int,int)=(one:1)}
+function main: unknown tuple field '2'	unknown tuple field 2	func main(){let a=(x:1,y:2);print(a.2)}
+function main: unknown tuple field 'foo'	unknown tuple field foo	func main(){let a=(x:1,y:2);print(a.foo)}
+function main: unknown tuple field '00'	unknown tuple field 00	func main(){let a=(x:1,y:2);print(a.00)}
+function main: (x: int, y: int) is not indexable	expected an indexable array, found (x:int,y:int)	func main(){let a=(x:1,y:2);print(a[0])}
+function main: immutable field 'x'	assignment requires a mutable variable or array index	func main(){let a=(x:1,y:2);a.x=3}
+function main: immutable field '1'	assignment requires a mutable variable or array index	func main(){let a=(x:1,y:2);a.1=3}
+function main: (x: int, y: int) has no method 'append'	unknown tuple field append	func main(){let a=(x:1,y:2);a.append(3)}
+function main: destructuring expects a tuple of 2 elements	destructuring expects a tuple of 2 elements	func main(){let (x,y)=1}
+function main: destructuring expects a tuple of 2 elements	destructuring expects a tuple of 2 elements	func main(){let (x,y)=(1,)}
+function main: destructuring expects a tuple of 2 elements	destructuring expects a tuple of 2 elements	func main(){let (x,y)=(1,2,3)}
+function main: duplicate local 'x'	duplicate local x	func main(){let (x,x)=(1,2)}
+function main: assignment requires a mutable variable, field, or index	assignment requires a mutable variable or array index	func main(){const (x,y)=(1,2);x=1}
+function main: destructuring expects a tuple of 2 elements	destructuring expects a tuple of 2 elements	func main(){for x,y in [1,2]{print(x)}}
+function main: expected (int, string), found (i8, string)	expected int, found i8	func main(){let a:(i8,string)=(1,"x");let b:(int,string)=a}
+function main: integer literal exceeds i8	integer literal out of range for i8	func main(){let a:(i8,string)=(128,"x")}
+function main: operator '==' does not accept (x: int, y: int) and (a: int, b: int)	incompatible tuple comparison	func main(){let a=(x:1,y:2);print(a==(a:1,b:2))}
+function main: operator '==' does not accept (v: i8) and (v: int)	incompatible tuple comparison	func main(){let a:(v:i8)=(v:1);print(a==(v:1))}
+expected identifier, found "0.1"	unknown tuple field 0.1	func main(){let t=((1,2),(3,4));print(t.0.1)}
+expected identifier, found "0.0"	unknown tuple field 0.0	func main(){let t=(1,);print(t.0.0)}
+function main: unknown tuple field 'z'	unknown tuple field z	func main(){let t=(x:1,y:2);let (a,b)=t;print(t.z)}
+cannot infer value type for 'n'	cannot infer value type for n	func main(){let (n,i)=(nil,1);print(n)}
+cannot infer value type for 'k'	cannot infer value type for k	func main(){let t=(1,nil);for n,k in [t]{print(k)}}
+duplicate local 'n'	duplicate local n	func main(){let a:(int,string)[]=[(1,"x")];for n,s in a{let n=3;print(s)}}
+expected identifier, found "0"	expected name, found 0	func main(){let t:(int,int)?=(1,2);print(t?.0)}

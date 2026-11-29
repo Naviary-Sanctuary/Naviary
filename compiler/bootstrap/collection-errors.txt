@@ -1,0 +1,12 @@
+compound map assignment requires an existing value; use get and ??	compound map assignment requires an existing value; use get and ??	func main(){let m=Map<int,int>();m[0]+=1}
+expected string, found int	expected string, found int	func main(){let m=Map<string,int>();m[7]=1}
+expected int, found nil	expected int, found nil	func main(){let m=Map<string,int>();m["x"]=nil}
+expected int, found string	expected int, found string	func main(){let s=Set<int>();s.add("Rio")}
+void cannot be used as a value type	collection element cannot be void	func main(){let m=Map<int,void>();print(m)}
+expected Map<int, float>, found Map<int, int>	expected Map<int,float>, found Map<int,int>	func main(){let a=Map<int,int>();let b:Map<int,float>=a;print(b)}
+? requires enclosing Result return type	? requires enclosing Result return type	func main(){let a=Map<int,int>();let v=a.get(1)?;print(v)}
+sum requires an array	sum requires an array	func main(){let m=Map<int,int>();print(sum(m))}
+spread requires an array	spread requires an array	func main(){let s=Set<int>();let x=[...s];print(x)}
+expected i16, found i8	expected i16, found i8	func main(){let a:i8[]=[1];let b:i16[]=[...a];print(b)}
+sum requires numeric items	sum requires numeric items	func main(){let a=["Rio"];print(a.sum())}
+sum expects 0 arguments	sum expects 0 arguments	func main(){let a=[1,2];let s=a.sum(2);print(s)}

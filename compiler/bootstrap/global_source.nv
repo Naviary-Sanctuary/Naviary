@@ -1,0 +1,11 @@
+export class Perch(mut label: string) {
+    constructor(count: int) {
+        this.label = toString(count)
+        defer {this.label += "!"}
+    }
+}
+
+export const shared = {
+    print("source")
+    Perch(7)
+}

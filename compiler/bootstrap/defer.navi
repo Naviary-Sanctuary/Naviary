@@ -1,0 +1,69 @@
+// The deferred actions in a function observe the bindings at function exit.
+import std.io as io;
+
+class Record(mut label: string) {
+    constructor(number: int) {
+        this.label = toString(number)
+        defer { this.label += "!" }
+    }
+    func touch() {
+        defer { this.label += "." }
+        this.label += "?"
+    }
+}
+
+const retained = Record(label: "global")
+
+func example() {
+    defer print("3")
+    defer print("2")
+    defer print("1")
+    print("0")
+}
+
+func transaction(saved: bool) {
+    let success = false
+    defer if !success {print("undo")}
+    success = saved
+    if success {print("commit")}
+}
+
+func recorded() -> int {
+    let n = 4
+    defer {n = 9; print(n)}
+    return n
+}
+
+func load(path: string) -> Result<string, string> {
+    defer print("close")
+    const data = io.readFile(path)
+    return data
+}
+
+func registrations() {
+    let total = 0
+    defer print(total)
+    for i in 0..256 {
+        const item = Record(i)
+        let count = i
+        defer {
+            if item.label == toString(i) + "!" {total += count}
+            defer {total += 1}
+        }
+        count += 1
+        if i % 2 == 0 {continue}
+    }
+}
+
+func main() {
+    example()
+    transaction(true)
+    transaction(false)
+    const item = Record(7)
+    item.touch()
+    print(item.label)
+    print(recorded())
+    print(match load("absent/defer-file.txt") {Ok(data) => "unexpected", Err(reason) => "failed"})
+    registrations()
+    print(retained.label)
+}

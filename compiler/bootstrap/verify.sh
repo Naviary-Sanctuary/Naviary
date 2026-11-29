@@ -23,26 +23,32 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in flock width classes strings optionals floats; do
+for sample in arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples; do
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
-    if [ "$sample" = classes ] || [ "$sample" = optionals ] || [ "$sample" = floats ]; then
+    (cd "$base" && "$work/stage3" < "$sample.navi") > "$work/$sample.c"
+    "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
+        "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/$sample"
+    if [ "$sample" = global_cycle ] || [ "$sample" = spread_length ]; then
+        error="cyclic global initializer"
+        if [ "$sample" = spread_length ]; then error="Naviary runtime error: incorrect number of spread arguments"; fi
+        "${NAVIARY_PYTHON:-python3}" "$base/check_diagnostics.py" --failure "$error" "$work/reference" "$work/$sample"
+        continue
+    fi
+    if [ "$sample" = classes ] || [ "$sample" = optionals ] || [ "$sample" = globals ] || [ "$sample" = defer ] || [ "$sample" = floats ] || [ "$sample" = results ] || [ "$sample" = collections ] || [ "$sample" = tuples ]; then
         NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
         grep -Eq 'major=[1-9][0-9]*' "$work/seed-gc"
     else
         "$work/reference" > "$work/expected"
     fi
     if [ "$sample" = flock ]; then test "$(cat "$work/expected")" = "Flock total 42"; fi
-    "$work/stage3" < "$base/$sample.navi" > "$work/$sample.c"
-    "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
-        "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/$sample"
-    if [ "$sample" = classes ] || [ "$sample" = optionals ] || [ "$sample" = floats ]; then
+    if [ "$sample" = classes ] || [ "$sample" = optionals ] || [ "$sample" = globals ] || [ "$sample" = defer ] || [ "$sample" = floats ] || [ "$sample" = results ] || [ "$sample" = collections ] || [ "$sample" = tuples ]; then
         NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
         grep -Eq 'major=[1-9][0-9]*' "$work/bootstrap-gc"
     else
         "$work/$sample" > "$work/actual"
     fi
     cmp "$work/expected" "$work/actual"
-    if [ "$sample" = optionals ]; then
+    if [ "$sample" = tuples ] || [ "$sample" = optionals ] || [ "$sample" = globals ] || [ "$sample" = defer ]; then
         NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
         NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
         grep -Eq 'minor=[1-9][0-9]*' "$work/seed-gc"
@@ -175,3 +181,7 @@ for test in private absent cycle ambiguous conflict unknown_export mangled wildc
     fi
 done
 echo "The compiler compiled its own two source modules. Module and file I/O outputs matched the seed. Both compilers rejected eleven additional invalid programs."
+
+if [ -n "${NAVIARY_BOOTSTRAP_REPORT:-}" ]; then
+    "${NAVIARY_PYTHON:-python3}" "$base/../tests/spec_conformance.py" "$work/stage3" --bootstrap-report "$work/runtime" "$NAVIARY_BOOTSTRAP_REPORT"
+fi

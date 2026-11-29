@@ -1,0 +1,12 @@
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=2;if n!=nil{defer print(n+1)}}
+print expects one value	invalid builtin arguments	func main(){defer print("a", "b")}
+expected void, found int	expected void, found int	func main(){defer {return 7}}
+loop control outside a loop	loop control outside loop	func main(){for i in 0..2 {defer {break}}}
+loop control outside a loop	loop control outside loop	func main(){for i in 0..2 {defer {continue}}}
+expected bool, found int	expected bool, found int	func main(){defer if 3 {print(1)}}
+undefined variable 'later'	unknown variable later	func main(){defer print(later);let later=3}
+assignment requires a mutable variable, field, or index	assignment requires a mutable variable or array index	func main(){const n=1; defer {n=3}}
+undefined variable 'unknown'	unknown variable unknown	func main(){defer if false{print(unknown)}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=3;for i in 0..2{if n!=nil{print(n+1)};defer{n=nil}}}
+incompatible types int and void	expected int, found void	func main(){defer if true{8}else{print(3)}}
+incompatible types void and nil	incompatible types void and nil	class X(){func say(){print(1)}}func main(){let b:X?=X();defer b?.say()}

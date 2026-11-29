@@ -1,0 +1,73 @@
+import std.collections.{Map, List};
+func carry(x:Result<(age:i8,bird:string),string>)->(int,string) {match x {Ok(v)=>(v.age,v.bird),Err(s)=>(0,s)}}
+class Chick(name: string) {}
+class Nest(mut eggs: (age: i8, bird: Chick?)) {}
+const hatch = (age: 2, name: "Rio")
+const events: int[] = []
+
+func readings(x: int, y: int) -> (quotient: int, remainder: int) {
+    events.append(1);
+    (quotient: x / y, remainder: x % y)
+}
+func position(x: (int,int)) -> (int,int) {x}
+func small(x: (age:i8, mass:f32)) -> (int,float) {(x.age,x.mass)}
+func main() {
+ let box:Map<string,(int,string)>=Map()
+ box.set("first",(4,"Rio"))
+ let first=box.get("first") ?? (0,"no")
+ print(first.1)
+ let list=List<(int,string)>()
+ list.append(carry(Ok((age:127,bird:"Kiwi"))))
+ let row=list.get(0) ?? (0,"missing")
+ print(row.0)
+ print(row.1)
+ let m:Map<(a:int,b:int),string>=Map()
+ let key=(a:4,b:2)
+ m.set(key,"identity")
+ print(m.get(key) ?? "missing")
+    print(hatch.age)
+    print(hatch.1)
+    let (a,b)=readings(9,4)
+    a+=4
+    print(a)
+    print(b)
+    print(events.length())
+    const pair=position(readings(7,2))
+    print(pair.0)
+    print(pair.1)
+    print(pair == pair)
+    print(pair == (3,1))
+    const singleton=(3,)
+    const (only)=singleton
+    print(only)
+    const named=(bird:"Robin")
+    print(named.0)
+    print(named.bird)
+    const empty:()=()
+    const nested:(id:int,child:(string,(weight:f32,egg:Chick)))=(id:7,child:("Rio",(weight:16_777_217.0,egg:Chick("Luna"))))
+    print(nested.child.0)
+    print((nested.child.1).weight)
+    print((nested.child.1).egg.name)
+    const pairs:(int,string)[]=[(1,"a"),(2,"b")]
+    for n,text in pairs {print(n);print(text)}
+    let store=Nest((age:127,bird:Chick("Kiwi")))
+    print(store.eggs.bird?.name ?? "empty")
+    store.eggs=(age:-128,bird:nil)
+    print(store.eggs.bird?.name ?? "empty")
+    let optional:(age:int,name:string)?=hatch
+    print(optional?.age ?? 0)
+    optional=nil
+    print(optional?.name ?? "gone")
+    const f=small((age:127,mass:16_777_217.0))
+    print(f.1)
+    const common=if true {(left:2,b:"Rio")} else {(right:3,b:"Ari")}
+    print(common.0)
+    print(common.b)
+    let i=0
+    const retained:(int,Chick)[]=[]
+    while i<300 {
+        retained.append((i,Chick("Kiwi"+toString(i))))
+        i+=1
+    }
+    print(retained[299].1.name)
+}

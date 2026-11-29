@@ -1,0 +1,12 @@
+variadic parameter must be last	variadic parameter must be last	func f(...xs:int,n:int){}func main(){f(2,3)}
+variadic parameter must be last	variadic parameter must be last	func f(...xs:int,){}func main(){f()}
+void	void parameter	func f(...xs:void){}func main(){f()}
+integer literal exceeds i8	integer literal out of range for i8	func f(...xs:i8){}func main(){f(128)}
+at least 1	wrong argument count for f or no matching parameter list	func f(a:int,...xs:int){}func main(){f()}
+variadic values must be positional	wrong argument count for f or no matching parameter list	func f(a:int,...xs:int){}func main(){f(1,xs:2)}
+positional	positional argument follows a named argument	func f(a:int,b:int){}func main(){f(a:1,...[2])}
+positional	spread arguments must be positional	func f(a:int,b:int){}func main(){f(...[1],b:2)}
+spread requires an array	spread requires an array	func f(a:int,b:int){}func main(){f(...1)}
+expected string	expected string, found int	func f(a:int,b:string){}func main(){f(...[1],...[2])}
+mutable	assignment requires a mutable variable or array index	func f(...xs:int){xs=[2]}func main(){f()}
+spread requires an array	spread requires an array	func f(...xs:int){}func main(){f(...print(2))}

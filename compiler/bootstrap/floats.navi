@@ -1,3 +1,5 @@
+import std.math as math;
+import std.math.{abs as magnitude, min, max};
 extern func fabsf(value: f32) -> f32
 extern func copysign(value: float, sign: f64) -> f64
 extern func ldexpf(value: f32, exponent: i32) -> f32
@@ -15,11 +17,27 @@ func widen(x: f32?) -> f64? { x }
 func roundedInt(x: i8) -> float { x + 1 }
 
 func main() {
+    print(math.sin(0)+math.cos(0.0))
+    print(math.sqrt(9)+math.pow(2,3)+math.floor(-2.25)+math.ceil(2.25))
+    const small:i8=-128
+    const medium:i16=-32768
+    const negative:i32=-2147483648
+    print(magnitude(small)); print(magnitude(medium)); print(magnitude(negative))
+    const exact: i64 = 9007199254740993
+    print(min(exact,9007199254740992)); print(max(exact,9007199254740992))
+    const mantissa: f32 = 16_777_216
+    print(max(mantissa,16777217.0)==mantissa)
+    print(min(mantissa,-16777217)== -16777216.0)
+    print(magnitude(-3.25))
+    let order=0
+    print(min({order+=1; order}, {order+=1; order}))
+    print(order)
+    let math=7
+    print(math)
     print(pi == 3.14)
     print(1_2.5_0E-0_1 == 1.25)
     print(1e+2 == 1_0_0)
     print(0xFE + 2)
-    const mantissa: f32 = 16_777_216
     print(next(mantissa) == 16_777_216.0)
     print(next(16_777_217.0) == 16_777_216.0)
     const tiny: f32 = -1e-9999
@@ -48,7 +66,6 @@ func main() {
     print(-(-1.5))
     print(+3.0 as int)
     print(-3.99 as i8)
-    const exact: i64 = 9007199254740993
     print(exact > 9007199254740992.0)
     print(9007199254740992.0 != exact)
     let infinity: f32 = 3.5e38

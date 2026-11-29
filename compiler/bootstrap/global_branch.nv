@@ -1,0 +1,6 @@
+import global_source.shared;
+
+export const greeting = {
+    print("branch")
+    shared.label + " joined"
+}

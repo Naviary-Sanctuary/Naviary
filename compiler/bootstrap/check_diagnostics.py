@@ -3,11 +3,20 @@ from pathlib import Path
 import subprocess
 import sys
 
+if sys.argv[1] == "--failure":
+    expected = sys.argv[2].encode()
+    for executable in sys.argv[3:]:
+        result = subprocess.run([executable], capture_output=True, timeout=30)
+        if (result.returncode, result.stdout, result.stderr.strip()) != (1, b"", expected):
+            sys.exit(f"Unexpected runtime error result from {executable}: {result!r}")
+    print(f"Both executables reported the expected runtime error: {sys.argv[2]}.")
+    sys.exit(0)
+
 seed, bootstrap, work = sys.argv[1:]
 source = Path(work) / "invalid.navi"
 control = b'class Bird(name: string) {} func main() {let x: Bird? = Bird("x"); print(x?.name ?? "absent")}\r\n'
 cases = [("control", 0, b"", b"", control)]
-for group in ("class", "optional", "numeric"):
+for group in ("global", "defer", "class", "optional", "numeric", "result", "collection", "tuple", "argument"):
     fixture = Path(__file__).with_name(f"{group}-errors.txt")
     rows = fixture.read_bytes().splitlines(keepends=True)
     if not rows:

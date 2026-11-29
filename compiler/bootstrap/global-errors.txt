@@ -1,0 +1,13 @@
+expected string, found bool	expected string, found bool	class M(name:string){} const g:M=M(true);func main(){}
+expected int, found invalid.M	expected int, found M	class M(name:string){} const g:int=M("wrong");func main(){}
+constructor 'invalid.M' expects its required arguments	wrong argument count for M or no matching parameter list	class M(name:string){} const g=M(nonexistent:"x");func main(){}
+undefined variable 'invalid.b'	unknown variable b	const a:int=b;const b:int=2;func main(){print(a)}
+undefined variable 'invalid.a'	unknown variable a	const a:int=a;func main(){print(a)}
+return outside a function	return outside a function	const a:int={return 3;4};func main(){}
+return outside a function	return outside a function	const a:int=match true {true=>return 3,false=>4};func main(){print(a)}
+result propagation outside a function	result propagation outside a function	const a:Result<int,string>=Ok(3);const b:Result<int,string>=Ok(a?);func main(){}
+cannot infer value type for 'invalid.a'	cannot infer global constant type	const a=nil;func main(){}
+void cannot be used as a value type	void cannot be used as a value type	const a:void=print(3);func main(){}
+empty array requires an element type	array requires a concrete element type	const a=[];func main(){}
+assignment requires a mutable variable, field, or index	assignment requires a mutable variable or array index	const a=1;const b={a=3;4};func main(){}
+declaration requires an initializer, found ";"	expected =, found ;	const a:int;func main(){print(a)}

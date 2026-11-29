@@ -1,0 +1,22 @@
+func weighted(a:int,b:int,...tail:int)->int {a + 2*b + 3*tail.sum()}
+func fixed(a:int,b:int)->int {10*a+b}
+func widen(a:f32?,...tail:f32?){print(a);print(tail[0]);print(tail[1])}
+func change(a:int[])->int {a[0]=8;a.append(5);1}
+class Bird(...scores:int) {
+    func add(...mut values:int)->int {values=[...this.scores,...values];values.sum()}
+    static func count(...values:int)->int {values.length()}
+}
+func main() {
+    let values=[1,3]
+    print(weighted(1,...values,change(values)))
+    print(values.length())
+    print(weighted(b:2,a:1))
+    print(weighted(...values))
+    print(fixed(...[3,4]))
+    let opt:i64?[]=[16_777_217,nil,9]
+    widen(...opt)
+    let bird=Bird(...values)
+    print(bird.add(...[2,4]))
+    print(Bird::count())
+    print(Bird::count(7,))
+}

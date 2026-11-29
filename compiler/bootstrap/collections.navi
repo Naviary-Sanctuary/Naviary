@@ -1,0 +1,58 @@
+import std.collections as collections;
+import std.collections.{Map as Table, Set as Names};
+
+class Bird(name:string, mut parents:Table<string,Bird>?) {}
+
+func getScore(m:Table<string,i8?>, key:string)->Result<i8?,string> {
+    Ok((m.get(key))?)
+}
+
+func sizes(mut count:int, events:int[])->int {
+    events.append(count)
+    count += 1
+    return count
+}
+
+func main() {
+    let scores:Table<string,i8?> = Map::new<string,i8?>{"Rio":127, "absent score":nil}
+    let seen:Names<string> = Set::new()
+    for key in ["Rio","absent score","missing","Rio"] {
+        seen.add(key)
+        match getScore(scores,key) {
+            Ok(v) => print(v ?? -1),
+            Err(reason) => print(reason)
+        }
+    }
+    print(seen.length())
+    print(scores.contains("absent score"))
+    scores["Rio"] = -128
+    print(scores["Rio"] ?? 9)
+    let log = List<int>()
+    let key: collections.List<int> = collections.List<int>()
+    let counters:Map<int,int> = Map()
+    let effects:int[]=[]
+    counters[sizes(0,effects)] = sizes(1,effects)
+    log.append(counters[1] ?? 0)
+    key.append(effects[0]+effects[1])
+    print(log.get(0))
+    print(key.get(1))
+    let relatives:Table<string,Bird> = Table()
+    let rio = Bird("Rio", relatives)
+    let chicks = Map<int,Bird>()
+    let i = 0
+    while i < 2000 {
+        chicks.set(i,Bird("chick",relatives))
+        i += 1
+    }
+    relatives["parent"] = rio
+    const youngest = chicks[1999]
+    print(youngest?.parents?.get("parent")?.name ?? "missing")
+    match getScore(Map::new<string,i8?>{"test":3},"test") {Ok(v)=>print(v),Err(e)=>print(e)}
+    print(chicks.length())
+    const weights:i8[] = [100,27]
+    const narrow:i8[] = [...weights,1]
+    print(narrow.sum() as i64)
+    const half:f32[] = [16_777_216.0,1.0,-16_777_216.0]
+    print(sum(half))
+    print([0,...log,...key,3].sum())
+}

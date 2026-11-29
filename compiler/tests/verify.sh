@@ -37,7 +37,9 @@ for round in 1 2 3; do
     fi
     tail -n 1 "$out/audit"
     if [ "$round" -gt 1 ]; then cmp "$work/round-1/audit" "$out/audit"; fi
-    CC="$CLANG" compiler/bootstrap/verify.sh "$compiler"
+    NAVIARY_BOOTSTRAP_REPORT="$out/standalone.log" CC="$CLANG" compiler/bootstrap/verify.sh "$compiler"
+    if [ "$round" -gt 1 ]; then cmp "$work/round-1/standalone.log" "$out/standalone.log"; fi
+    sed "s/^/STANDALONE $round /" "$out/standalone.log"
     "$compiler" compile examples/flock/main.navi -o "$out/flock.ll"
     "$opt" -passes=verify -disable-output "$out/flock.ll"
     "$opt" -passes=verify -disable-output "$out/flock_gc_meta.ll"

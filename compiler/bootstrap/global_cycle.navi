@@ -1,0 +1,6 @@
+const first: int = readSecond()
+const second: int = readFirst()
+
+func readFirst() -> int {first}
+func readSecond() -> int {second}
+func main() {print("unreachable")}

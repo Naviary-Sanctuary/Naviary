@@ -1,0 +1,7 @@
+? requires enclosing Result return type	? requires enclosing Result return type	func main(){let r:Result<int,string>=Ok(4);print(r?)}
+? requires a Result operand	? requires a Result operand	func f(n:int?)->Result<int,string>{Ok(n?)}func main(){}
+expected bool, found string	expected bool, found string	func f(n:Result<int,string>)->Result<int,bool>{Ok(n?)}func main(){}
+expected Result<float, string>, found Result<int, $never>	expected float, found int	func main(){let r=Ok(1);let f:Result<float,string>=r;print(f)}
+non-exhaustive	non-exhaustive boolean match	func main(){print(match true{true=>1})}
+undefined variable 'n'	unknown variable n	func main(){if let Ok(n)=Ok(4){}else{print(n)}}
+operator '+' does not accept int? and int	expected $number, found int?	func f(r:Result<int,bool>,mut n:int?){match r{Ok(v)=>print(v),Err(b)=>{if n==nil{return};print(b)}};print(n+1)}func main(){}

@@ -1,0 +1,40 @@
+enum Result<T,E> {Ok(T), Error(E)}
+
+class Bird(name: string) {}
+
+func hatch(n: int) -> Result<Bird,string> {
+    if n < 0 {Error("empty")} else {Ok(Bird("Rio"))}
+}
+
+func count(n: int) -> Result<int,string> {
+    let bird = hatch(n)?
+    Ok(bird.name.length()+n)
+}
+
+func nest(n: int) -> Result<Result<f32,string>,bool> {
+    if n == 0 {Err(false)} else {Ok(Ok(16_777_217))}
+}
+
+func copy(r: Result<int,string>) -> Result<int,string> {
+    let n = match r { Ok(v) => v, Error(reason) => return Err(reason) }
+    Ok(n)
+}
+
+func main() {
+    for n in [-1, 0, 1] {
+        match copy(count(n)) { Ok(v) => print(v), Err(e) => print(e) }
+        if let Ok(r) = nest(n) {
+            if let Ok(v) = r { print(v == 16_777_216.0) }
+        } else { print(false) }
+    }
+    let i = 2
+    while let Ok(n) = count(i) {
+        i -= 1
+        if i == 0 {continue}
+        print(n)
+    }
+    let n = 9
+    if let Ok(n) = hatch(2) { print(n.name) }
+    print(n)
+    match i < 0 { false => print(0), true => print(1) }
+}

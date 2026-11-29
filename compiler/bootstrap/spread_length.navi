@@ -1,0 +1,5 @@
+func fixed(a:int,b:int)->int {a+b}
+func main() {
+    let inputs=[1]
+    print(fixed(...inputs))
+}

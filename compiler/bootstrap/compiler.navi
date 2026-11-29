@@ -20,19 +20,36 @@ const active: int[] = [0]
 // Derived facts retain explicit optional operations on the original binding.
 const hasOptionals: bool[] = [false]
 const checkingLoopWrites: bool[] = [false]
+const provisionalChecks: int[] = [0]
 const reachable: bool[] = [true]
 // Break and continue join different successors of the same loop.
 const loopBindings: string[][][] = []
 const continuedNil: bool[][] = []
 const exitedNil: bool[][] = []
 const reachableBreak: bool[] = []
+const reachableContinue: bool[] = []
 const globals: string[][] = []
+const initializingConstant: bool[] = [false]
+const globalOrder: int[] = []
+const globalEnds: int[] = []
+const globalDefers: bool[] = []
 const functions: string[][] = []
 // Nominal types use module-independent symbols. Fields and method slots are keyed by symbol and name.
 const classes: string[][] = []
 const fields: string[][] = []
+// Tuple rows hold their structural type spelling followed by alternating field labels and types.
+const tuples: string[][] = []
 const methods: string[][] = []
 const checking: bool[] = [false]
+// Deferred expressions are compiled once and registered each time their statement executes.
+const deferEnabled: bool[] = [false]
+const deferSlots: string[] = ["","",""]
+const deferDepth: int[] = [0]
+const captureBounds: int[] = []
+const cleanupLoops: int[] = []
+const captures: string[][][] = []
+const boxes: string[][] = []
+const boxCount: int[] = [0]
 const tryingOverload: bool[] = [false]
 const mismatch: bool[] = [false]
 const missingFields: string[] = []
@@ -44,20 +61,26 @@ const noBindings: string[][] = []
 const noWrites: bool[] = []
 const parameterModes: string[] = []
 const mutableParameters: string[][] = []
+const variadicFunctions: string[][] = []
 const enclosing: string[] = [""]
 const nextSlot: int[] = [0]
 const loops: int[] = [0]
 const code: string[] = []
 const lines: int[] = [0]
 const intIs32: bool[] = [false]
-// Name, widening rank, bit width, positive maximum, negative magnitude limit and C ABI spelling.
+// Each row names the exported function, its result and its positional parameters.
 const libraryCalls: string[][] = [
     ["std.io.readFile","Result<string,string>","string"],
     ["std.io.writeFile","Result<bool,string>","string","string"],
     ["std.strings.trim","string","string"], ["std.strings.toUpper","string","string"],
     ["std.strings.toLower","string","string"], ["std.strings.contains","bool","string","string"],
     ["std.strings.split","string[]","string","string"], ["std.strings.length","int","string"],
-    ["std.strings.join","string","string[]","string"]
+    ["std.strings.join","string","string[]","string"],
+    ["std.math.sin","float","float"], ["std.math.cos","float","float"],
+    ["std.math.sqrt","float","float"], ["std.math.floor","float","float"],
+    ["std.math.ceil","float","float"], ["std.math.pow","float","float","float"],
+    ["std.math.abs","$number","$number"], ["std.math.min","$number","$number","$number"],
+    ["std.math.max","$number","$number","$number"]
 ]
 // A negative width selects a floating-point conversion in the runtime.
 const numbers: string[][] = [
@@ -93,52 +116,88 @@ func identifier() -> string {
     if keywords.contains("."+n+".") || !"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".contains(n.at(0)) { panic("expected name, found " + n) }
     return n
 }
-func readType() -> string {
-    let t = identifier()
-    if t == "f64" {t = "float"}
-    if t == "Result" || t == "Range" {
-        if t == "Range" && peek() != "<" {t = "Range<int>"}
-        else {
-            need("<")
-            const first = readType()
-            if t == "Result" {
-                need(",")
-                t = "Result<" + first + "," + readType() + ">"
-            } else {
-                if first == "f32" || first == "float" || find(numbers,numbers.length(),first).length() == 0 {panic("Range requires a signed integer element type")}
-                t = "Range<" + first + ">"
+func readType(initial: string) -> string {
+    let t = initial
+    if t == "" && take("(") {
+        const row: string[] = [""]
+        let names = "|"
+        t = "("
+        while !take(")") {
+            if row.length() > 1 {t += ","}
+            let label = ""
+            if tokens[cursor[0]+1] == ":" {
+                label = identifier()
+                need(":")
+                if names.contains("|"+label+"|") {panic("duplicate tuple field")}
+                names += label+"|"
+                t += label+":"
             }
-            const closing = peek()
-            if closing.length() > 1 && closing.at(0) == ">" {
-                let rest = ""
-                let i = 1
-                while i < closing.length() {rest = rest + closing.at(i); i = i + 1}
-                anglePosition[0] = cursor[0]
-                angleRemainder[0] = rest
-            } else {need(">")}
+            const ty = readType("")
+            if ty == "void" {panic("tuple field cannot be void")}
+            row.append(label)
+            row.append(ty)
+            t += ty
+            if !take(",") {need(")"); break}
         }
-    } else if find(numbers,numbers.length(),t).length() == 0 && t != "bool" && t != "string" && t != "void" {
+        t += ")"
+        row[0] = t
+        if find(tuples,tuples.length(),t).length() == 0 {tuples.append(row)}
+    } else if t == "" {
+        t = identifier()
         while take(".") {t = t + "." + identifier()}
-        if checking[0] {
+        if t == "f64" {t = "float"}
+        if checking[0] && find(numbers,numbers.length(),t).length() == 0 && !".bool.string.void.Range.Result.Map.Set.".contains("."+t+".") {
             let symbol = find(scope,scope.length(),current[0]+"."+t)
-            if symbol.length() == 0 {
+            if symbol.length() == 0 && t.contains(".") {
+                const parts = t.split(".")
                 let prefix = ""
                 let i = 0
-                while i < t.length() {
-                    let part = ""
-                    while i < t.length() && t.at(i) != "." {part = part+t.at(i); i=i+1}
-                    if prefix != "" {prefix = prefix+"."}
-                    prefix = prefix+part
-                    if symbol.length() == 0 {symbol = find(scope,scope.length(),current[0]+"."+prefix)}
-                    else if symbol[2] == "module" {symbol = find(exports,exports.length(),symbol[1]+"."+part)}
-                    else {panic("unknown type " + t)}
-                    i=i+1
+                while i < parts.length() && symbol.length() == 0 {
+                    if i > 0 {prefix = prefix+"."}
+                    prefix = prefix+parts[i]
+                    symbol = find(scope,scope.length(),current[0]+"."+prefix)
+                    i += 1
+                }
+                while i < parts.length() {
+                    if symbol.length() == 0 || symbol[2] != "module" {panic("unknown type "+t)}
+                    symbol = find(exports,exports.length(),symbol[1]+"."+parts[i])
+                    i += 1
                 }
             }
-            if symbol.length()==0 || symbol[2]!="class" {panic("unknown type "+t)}
-            t = symbol[1]
+            if symbol.length() > 0 && (symbol[2] == "class" || symbol[2] == "collection") {t = symbol[1]}
+            else if t != "List" {panic("unknown type "+t)}
         }
     }
+    if take("<") {
+        const first = readType("")
+        let second = ""
+        if take(",") {second = readType("")}
+        if first == "void" || second == "void" {
+            if t == "Result" {panic("Result payload cannot be void")}
+            panic("collection element cannot be void")
+        }
+        if checking[0] {
+            if t == "Map" || t == "Result" {
+                if second == "" {panic(t+" requires two type arguments")}
+            } else if t == "List" || t == "Set" || t == "Range" {
+                if second != "" {panic(t+" requires one type argument")}
+                if t == "Range" && (first == "f32" || first == "float" || find(numbers,numbers.length(),first).length() == 0) {panic("Range requires a signed integer element type")}
+            } else {panic("type arguments on "+t)}
+        }
+        t = t+"<"+first
+        if second != "" {t = t+","+second}
+        t = t+">"
+        const closing = peek()
+        if closing.length() > 1 && closing.at(0) == ">" {
+            let rest = ""
+            let i = 1
+            while i < closing.length() {rest = rest + closing.at(i); i += 1}
+            anglePosition[0] = cursor[0]
+            angleRemainder[0] = rest
+        } else {need(">")}
+    } else if t == "Range" {t = "Range<int>"}
+    else if checking[0] && (t == "Result" || t == "Map" || t == "Set" || t == "List") {panic(t+" requires type arguments")}
+    if initial != "" {return t}
     if t == "i32" && intIs32[0] || t == "i64" && !intIs32[0] {t = "int"}
     while peek() == "[" || peek() == "?" {
         if take("?") {
@@ -165,10 +224,13 @@ func header(owner: string, mode: string) -> string[] {
     if mode != "primary" || peek() == "(" {
         need("(")
         while !take(")") {
+            const variadic = take("...")
             let mutable = "const"
             if take("mut") {mutable = "mut"}
             const position=(sig.length()-3)/2
-            if position < parameterModes.length() {parameterModes[position]=mutable} else {parameterModes.append(mutable)}
+            let passing = mutable
+            if variadic {passing = "..."+mutable}
+            if position < parameterModes.length() {parameterModes[position]=passing} else {parameterModes.append(passing)}
             const param = identifier()
             if param == "this" || param == "super" {panic("reserved parameter "+param)}
             let i = 3
@@ -177,8 +239,12 @@ func header(owner: string, mode: string) -> string[] {
                 i = i + 2
             }
             need(":")
-            const ty = readType()
+            let ty = readType("")
             if ty == "void" {panic("void parameter")}
+            if variadic {
+                if peek() != ")" {panic("variadic parameter must be last")}
+                ty += "[]"
+            }
             if mode == "primary" && checking[0] {
                 fields.append([owner+"."+param,ty,toString((sig.length()-3)/2),mutable,"public"])
             }
@@ -189,7 +255,7 @@ func header(owner: string, mode: string) -> string[] {
             }
         }
     }
-    if mode != "primary" && mode != "secondary" && take("->") {sig[1] = readType()}
+    if mode != "primary" && mode != "secondary" && take("->") {sig[1] = readType("")}
     return sig
 }
 func find(table: string[][], limit: int, name: string) -> string[] {
@@ -214,19 +280,21 @@ func cSignature(sig: string[]) -> string {
     return "static __attribute__((unused)) NaValue f_" + sig[0] + "(" + params + ")"
 }
 func skipInitializer() {
-    if take("[") {
-        if !take("]") {
-            skipInitializer()
-            while take(",") {skipInitializer()}
-            need("]")
-        }
-    } else {
-        const signed = take("-") || take("+")
-        const t = consume()
-        if !"0123456789".contains(t.at(0)) && (signed || t != "true" && t != "false" && t != "nil" && t.at(0) != "\"") {
-            panic("global initializer requires literal values")
-        }
+    let depth = 0
+    let deferred = false
+    const start = cursor[0]
+    while true {
+        const t = peek()
+        if t == "$end" || depth == 0 && (t == ";" || " func class const import export enum extern ".contains(" "+t+" ")) {break}
+        consume()
+        if t == "(" || t == "[" || t == "\{" {depth += 1}
+        if t == ")" || t == "]" || t == "\}" {depth -= 1}
+        if depth < 0 {panic("unbalanced global initializer")}
+        if t == "defer" {deferred = true}
     }
+    if depth != 0 || cursor[0] == start {panic("invalid global initializer")}
+    globalEnds.append(cursor[0])
+    globalDefers.append(deferred)
 }
 func imports(prefix: string[], paths: string[][], visibility: string, grouped: bool) {
     let path: string[] = []
@@ -265,13 +333,33 @@ func declare(path: string) -> string {
     const module = "m" + toString(files.length())
     let file: string[] = [path, module, "loading"]
     files.append(file)
+    const constants: int[] = []
     cursor[0] = tokens.length()
     lex(path)
     let requests: string[][] = []
     while peek() != "$end" {
         const published = take("export")
         if !published && take("import") {imports([], requests, "private", false)}
-        else if published && peek() != "func" && peek() != "extern" && peek() != "const" && peek() != "class" {
+        else if take("enum") {
+            if identifier() != "Result" {panic("unsupported enum declaration")}
+            need("<")
+            const success = identifier()
+            need(",")
+            const failure = identifier()
+            need(">")
+            need("\{")
+            need("Ok")
+            need("(")
+            need(success)
+            need(")")
+            need(",")
+            if !take("Error") {need("Err")}
+            need("(")
+            need(failure)
+            need(")")
+            take(",")
+            need("\}")
+        } else if published && peek() != "func" && peek() != "extern" && peek() != "const" && peek() != "class" {
             imports([], requests, "public", false)
         } else {
             positions.append(cursor[0])
@@ -282,8 +370,9 @@ func declare(path: string) -> string {
             if take("const") {
                 name = identifier()
                 symbol = module + "_" + name
-                if take(":") {readType()}
-                let binding: string[] = [symbol, "", "g[" + toString(globals.length()) + "]", "const"]
+                if take(":") {readType("")}
+                let binding: string[] = [symbol, "", "g[" + toString(globals.length()) + "]", "const", toString(globals.length())]
+                constants.append(globals.length())
                 globals.append(binding)
                 need("=")
                 skipInitializer()
@@ -402,39 +491,91 @@ func declare(path: string) -> string {
         }
         phase = phase + 1
     }
+    let i = 0
+    while i < constants.length() {globalOrder.append(constants[i]); i += 1}
     file[2] = "ready"
     return module
 }
 func compatible(expected: string, actual: string, mode: string) -> string {
     if expected == actual || actual == "$never" {return expected}
-    const common = mode == "common" || mode == "coalesce" || mode == "array"
-    if expected == "$never" && mode != "" {return actual}
+    const common = mode == "common" || mode == "coalesce" || mode == "array" || mode == "payload join"
+    const boxed = mode == "payload" || mode == "payload join" || mode == "payload discard"
+    if expected == "$never" && (common || mode == "$discard" || mode == "payload discard") {return actual}
     if expected.length()>1 && expected.at(expected.length()-1)=="?" {
         if actual=="nil" {return expected}
         let inner=actual
-        if actual.length()>1 && actual.at(actual.length()-1)=="?" {inner=element(actual+"]")}
-        const accepted=compatible(element(expected+"]"),inner,mode)
+        if actual.length()>1 && actual.at(actual.length()-1)=="?" {inner=typePart(actual+"]","")}
+        const accepted=compatible(typePart(expected+"]",""),inner,mode)
         if accepted=="$discard" {return accepted}
         return accepted+"?"
     }
     if common && actual.length()>1 && actual.at(actual.length()-1)=="?" {return compatible(actual,expected,mode)}
+    if expected.at(0) == "R" && actual.at(0) == "R" && expected.at(expected.length()-1) == ">" && actual.at(actual.length()-1) == ">" {
+        if expected.split("<")[0] == "Result" && actual.split("<")[0] == "Result" {
+            // An existing Result retains its payload representation across assignments.
+            let payloadMode = "payload"
+            if common {payloadMode = "payload join"}
+            if mode == "$discard" || mode == "payload discard" {payloadMode = "payload discard"}
+            if mode == "$accept" {payloadMode = "$accept"}
+            const ok = compatible(typePart(expected,"Ok"),typePart(actual,"Ok"),payloadMode)
+            const err = compatible(typePart(expected,"Error"),typePart(actual,"Error"),payloadMode)
+            if ok == "$discard" || err == "$discard" {return "$discard"}
+            return "Result<"+ok+","+err+">"
+        }
+    }
     if expected.length() > 2 && expected.at(expected.length()-1) == "]" && actual.at(0) == "[" {
-        if actual != "[]" {compatible(element(expected),element(actual),"")}
+        if actual != "[]" {compatible(typePart(expected,""),typePart(actual,""),"")}
         return expected
     }
-    if mode == "array" && expected == "nil" && actual != "void" {return actual+"?"}
-    if (mode == "array" || mode == "coalesce") && actual == "nil" && expected != "void" {return expected+"?"}
+    if (mode == "array" || mode == "payload join") && expected == "nil" && actual != "void" {return actual+"?"}
+    if (mode == "array" || mode == "coalesce" || mode == "payload join") && actual == "nil" && expected != "void" {return expected+"?"}
+    if tuples.length() > 0 && expected.at(0) == "(" && actual.at(0) == "(" {
+        const left = find(tuples,tuples.length(),expected)
+        const right = find(tuples,tuples.length(),actual)
+        if left.length() != 0 && left.length() == right.length() {
+            let fits = true
+            const merged: string[] = [""]
+            let shape = "("
+            let i = 1
+            while i < left.length() {
+                let label = left[i]
+                if label != right[i] {
+                    if !common && mode != "$discard" && label != "" {fits = false; break}
+                    if mode == "$discard" && label != "" {label = ""}
+                    if common {label = ""}
+                }
+                let fieldMode = mode
+                if !common && mode != "$discard" && mode != "$accept" {fieldMode = "$tuple"}
+                const ty = compatible(left[i+1],right[i+1],fieldMode)
+                if ty == "$discard" {return ty}
+                if i != 1 {shape += ","}
+                if label != "" {shape += label+":"}
+                shape += ty
+                merged.append(label)
+                merged.append(ty)
+                i += 2
+            }
+            if fits {
+                if !common && mode != "$discard" {return expected}
+                shape += ")"
+                merged[0] = shape
+                if find(tuples,tuples.length(),shape).length() == 0 {tuples.append(merged)}
+                return shape
+            }
+        }
+    }
     const from = find(numbers,numbers.length(),actual)
-    if from.length() > 0 {
+    if from.length() > 0 && !boxed {
         if expected == "$number" || expected == "$integer" && actual != "f32" && actual != "float" {return actual}
         const to = find(numbers,numbers.length(),expected)
         if to.length() > 0 {
-            if to[1] >= from[1] {return expected}
+            if mode != "$tuple" && mode != "$accept" && to[1] >= from[1] {return expected}
             if common || mode == "$discard" {return actual}
         }
     }
+    if mode == "$accept" {return "$discard"}
     if tryingOverload[0] && mode != "$discard" {mismatch[0]=true; return expected}
-    if mode == "$discard" {return mode}
+    if mode == "$discard" || mode == "payload discard" {return "$discard"}
     let want=expected
     let got=actual
     const required=find(classes,classes.length(),expected)
@@ -445,15 +586,32 @@ func compatible(expected: string, actual: string, mode: string) -> string {
     panic("expected " + want + ", found " + got)
     return ""
 }
-func element(t: string) -> string {
+func typePart(t: string, variant: string) -> string {
     const n = t.length()
-    if n <= 2 || t.at(n-1) != "]" {panic("expected a typed array, found " + t)}
-    let out = ""
-    let i = 0
-    while i < n-2 {
-        out = out + t.at(i)
-        i = i + 1
+    let start = 0
+    let end = n-2
+    if variant == "" {
+        if n > 5 && t.at(0) == "L" && t.at(n-1) == ">" && t.split("<")[0] == "List" {start = 5;end = n-1}
+        else if n <= 2 || t.at(n-1) != "]" {panic("expected an indexable array, found " + t)}
+    } else {
+        let family = "Result"
+        if variant == "key" || variant == "value" {family = "Map"}
+        if variant == "member" {family = "Set"}
+        if n <= family.length()+2 || t.at(n-1) != ">" || t.split("<")[0] != family {panic("expected "+family+", found " + t)}
+        start = family.length()+1
+        let comma = start
+        let depth = 0
+        while comma < n-1 {
+            const ch = t.at(comma)
+            if ch == "," && depth == 0 {break}
+            if ch == "<" || ch == "(" {depth += 1}
+            if ch == ">" || ch == ")" {depth -= 1}
+            comma += 1
+        }
+        if variant == "Ok" || variant == "key" || variant == "member" {end = comma} else {start = comma+1;end = n-1}
     }
+    let out = ""
+    while start < end {out = out + t.at(start);start += 1}
     return out
 }
 func temporary(code: string, ty: string) -> string[] {
@@ -500,6 +658,8 @@ func call(name: string, spelling: string, receiver: string, slot: string) -> str
         const starts: int[]=[]
         const labels: string[]=[]
         let named=false
+        let spreadCount=0
+        let lastSpread=-1
         if !take(")") {
             while true {
                 let label=""
@@ -509,18 +669,43 @@ func call(name: string, spelling: string, receiver: string, slot: string) -> str
                     named=true
                 } else if named {panic("positional argument follows a named argument")}
                 labels.append(label)
+                if peek() == "..." {lastSpread = starts.length(); spreadCount += 1}
                 starts.append(cursor[0])
                 let depth=0
                 while depth>0 || peek()!="," && peek()!=")" {
                     const t=consume()
+                    if t == "<" && depth == 0 {
+                        let before = cursor[0]-3
+                        while before > 0 && tokens[before] == "." {before -= 2}
+                        const cast = before >= 0 && tokens[before] == "as"
+                        let at = cursor[0]
+                        let angles = 1
+                        let paired = 0
+                        // A comma in type arguments belongs to the expression; '<' may also be a comparison.
+                        while angles > 0 && tokens[at] != "$end" {
+                            const part = tokens[at]
+                            if part == "<" {angles += 1}
+                            else if part == ">" || part == ">>" || part == ">>>" {angles -= part.length()}
+                            else if part == "(" || part == "[" {paired += 1}
+                            else if part == ")" || part == "]" {
+                                if paired == 0 {break}
+                                paired -= 1
+                            } else if part != "." && part != "," && part != ":" && part != "?" && part != "->" && !"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".contains(part.at(0)) {break}
+                            at += 1
+                        }
+                        if angles == 0 && paired == 0 && (cast || tokens[at] == "(" || tokens[at] == "\{") {cursor[0] = at}
+                    }
                     if t=="(" || t=="[" || t=="\{" {depth=depth+1}
                     if t==")" || t=="]" || t=="\}" {depth=depth-1}
                     if depth<0 {panic("unbalanced call arguments")}
                 }
                 if take(")") {break}
                 need(",")
+                if take(")") {break}
             }
         }
+        if named && spreadCount > 0 {panic("spread arguments must be positional")}
+        const ordinary=starts.length()-spreadCount
         const end=cursor[0]
         const savedLines=lines[0]
         const savedSlots=nextSlot[0]
@@ -531,31 +716,42 @@ func call(name: string, spelling: string, receiver: string, slot: string) -> str
             const target=overloads[alternative]
             alternative=alternative+1
             const count=(target.length()-3)/2
-            if starts.length()>count || !constructor && starts.length()!=count {continue}
+            const vararg=find(variadicFunctions,variadicFunctions.length(),target[0])
+            const variadic=vararg.length()>0 && vararg[1]==toString(target.length()-2)
+            let fixed=count
+            if variadic {fixed -= 1}
+            if !variadic && ordinary>fixed || spreadCount==0 && ordinary<fixed && (!constructor || variadic) {continue}
             const order:int[]=[]
             const parameters:int[]=[]
             let i=0
-            while i<count {order.append(-1);i=i+1}
+            while i<count {order.append(-1);i+=1}
             i=0
             let valid=true
-            while i<labels.length() && valid {
-                let j=i
-                if labels[i]!="" {
-                    j=0
-                    while j<count && target[j*2+3]!=labels[i] {j=j+1}
+            if spreadCount==0 {
+                while i<labels.length() && valid {
+                    let j=i
+                    if i>=fixed && variadic {
+                        if labels[i]!="" {valid=false}
+                        parameters.append(fixed)
+                    } else {
+                        if labels[i]!="" {
+                            j=0
+                            while j<fixed && target[j*2+3]!=labels[i] {j+=1}
+                        }
+                        if j>=fixed || order[j]>=0 {valid=false}
+                        else {order[j]=i;parameters.append(j)}
+                    }
+                    i+=1
                 }
-                if j==count || order[j]>=0 {valid=false}
-                else {order[j]=i;parameters.append(j)}
-                i=i+1
-            }
-            i=0
-            while i<count && valid {
-                if order[i]<0 {
-                    const ty=target[i*2+4]
-                    const suffix=ty.at(ty.length()-1)
-                    if !constructor || suffix!="]" && suffix!="?" {valid=false}
+                i=0
+                while i<fixed && valid {
+                    if order[i]<0 {
+                        const ty=target[i*2+4]
+                        const suffix=ty.at(ty.length()-1)
+                        if !constructor || variadic || suffix!="]" && suffix!="?" {valid=false}
+                    }
+                    i+=1
                 }
-                i=i+1
             }
             if !valid {continue}
             tryingOverload[0]=outer || alternative<overloads.length()
@@ -563,16 +759,97 @@ func call(name: string, spelling: string, receiver: string, slot: string) -> str
             lines[0]=savedLines
             nextSlot[0]=savedSlots
             const args: string[]=[]
+            let packed=""
+            let itemType=""
+            if variadic {itemType=typePart(target[count*2+2],"")}
+            if spreadCount>0 || variadic {packed=temporary("na_array(NULL,0)","[]")[1]}
+            const widths:string[]=[]
+            if spreadCount>0 {
+                let j=0
+                while j<count {widths.append("");j+=1}
+            }
+            let before=0
+            let variablePrefix=false
             i=0
             while i<starts.length() && !mismatch[0] {
                 cursor[0]=starts[i]
-                const ty=target[parameters[i]*2+4]
-                const value=expression(1,false,ty,false)
-                compatible(ty,value[0],"")
+                const spread=take("...")
+                let first=0
+                let past=0
+                if spreadCount==0 {first=parameters[i];past=first+1}
+                else {
+                    // Check each formal slot a dynamic-length argument can reach.
+                    let remaining=ordinary-before
+                    if !spread {remaining-=1}
+                    first=before
+                    if first>fixed {first=fixed}
+                    if !variadic && lastSpread<=i && !spread {first=fixed-remaining-1}
+                    if !variablePrefix && !spread {past=first+1}
+                    else if variadic {past=count}
+                    else {past=fixed-remaining}
+                }
+                let hint=""
+                let j=first
+                while j<past {
+                    let ty=target[j*2+4]
+                    if variadic && j==fixed {ty=itemType}
+                    if j==first {hint=ty}
+                    else if hint!=ty {hint="";break}
+                    j+=1
+                }
+                if spread && hint!="" {hint+="[]"}
+                const value=expression(1,false,hint,false)
+                let actual=value[0]
+                if spread {
+                    if actual.at(actual.length()-1)=="]" || actual.at(actual.length()-1)==">" && actual.split("<")[0]=="List" {
+                        if actual=="[]" {mismatch[0]=true} else {actual=typePart(actual,"")}
+                    } else if tryingOverload[0] {mismatch[0]=true} else {panic("spread requires an array")}
+                    variablePrefix=true
+                } else {before+=1}
+                if actual=="void" {
+                    if tryingOverload[0] {mismatch[0]=true} else {panic("void cannot be passed as an argument")}
+                }
+                j=first
+                while j<past && !mismatch[0] {
+                    let ty=target[j*2+4]
+                    if variadic && j==fixed {ty=itemType}
+                    compatible(ty,actual,"")
+                    if spreadCount>0 && ty!=actual {
+                        if ty.at(ty.length()-1)=="?" {ty=typePart(ty+"]","")}
+                        let from=actual
+                        if from.at(from.length()-1)=="?" {from=typePart(from+"]","")}
+                        const width=find(numbers,numbers.length(),ty)
+                        if ty!=from && width.length()>0 && find(numbers,numbers.length(),from).length()>0 {widths[j]=width[2]}
+                    }
+                    j+=1
+                }
                 if peek()!="," && peek()!=")" {panic("unexpected token in call argument")}
-                args.append(value[1])
-                i=i+1
+                if spread {writeInstruction("na_extend("+packed+","+value[1]+");")}
+                else if spreadCount>0 || variadic && first==fixed {writeInstruction("na_append("+packed+","+value[1]+");")}
+                else {args.append(value[1])}
+                i+=1
             }
+            if !mismatch[0] && spreadCount>0 {
+                let tail=packed
+                if fixed>0 || !variadic {
+                    let mode="false"
+                    if variadic {mode="true"}
+                    tail=temporary("na_spread_arguments("+packed+","+toString(fixed)+","+mode+")","[]")[1]
+                }
+                i=0
+                while i<fixed {
+                    let item="na_index("+packed+",na_int("+toString(i)+"))"
+                    if widths[i]!="" {item="na_number_cast("+item+","+widths[i]+")"}
+                    order[i]=args.length()
+                    args.append(temporary(item,target[i*2+4])[1])
+                    i+=1
+                }
+                if variadic && widths[fixed]!="" {
+                    writeInstruction("for(int64_t j=0,end=na_length("+tail+").as.i;j<end;++j)\{if(!(j%64)) na_safepoint();NaValue i=na_int(j);na_set_index("+tail+",i,na_number_cast(na_index("+tail+",i),"+widths[fixed]+"));\}")
+                }
+                packed=tail
+            }
+            if variadic {order[fixed]=args.length();args.append(packed)}
             valid=!mismatch[0]
             tryingOverload[0]=outer
             mismatch[0]=failed
@@ -609,15 +886,40 @@ func call(name: string, spelling: string, receiver: string, slot: string) -> str
     }
     const library = find(libraryCalls,libraryCalls.length(),name)
     let args: string[][] = []
+    if name == "sum" && receiver != "" {args.append([slot,receiver])}
     if !take(")") {
         let done = false
         while !done {
             let hint = ""
-            if args.length()+2 < library.length() {hint = library[args.length()+2]}
+            if library.length()>0 && peek()!="$end" && tokens[cursor[0]+1]==":" {panic("builtins take positional arguments")}
+            if args.length()+2 < library.length() {
+                hint = library[args.length()+2]
+                if hint=="$number" {
+                    hint=""
+                    if args.length()>0 {hint=args[0][0]}
+                }
+            }
             args.append(expression(1, false, hint, false))
             done = take(")")
             if !done {need(",")}
         }
+    }
+    if name == "sum" {
+        if args.length() != 1 {
+            if receiver != "" {panic("sum expects 0 arguments")}
+            panic("sum expects 1 argument")
+        }
+        const ty = args[0][0]
+        if ty.at(ty.length()-1) != "]" && (ty.at(ty.length()-1) != ">" || ty.split("<")[0] != "List") {panic("sum requires an array")}
+        const item = typePart(ty,"")
+        const width = find(numbers,numbers.length(),item)
+        if width.length() == 0 {panic("sum requires numeric items")}
+        let operation = "Array.sum"
+        if item == "float" {operation = "Array.sumFloat"}
+        if item == "f32" {operation = "Array.sumF32"}
+        let code = "na_builtin(\""+operation+"\",(NaValue[])\{"+args[0][1]+"\},1)"
+        if width[1] < "4" {code = "na_number_cast("+code+","+width[2]+")"}
+        return temporary(code,item)
     }
     if name == "print" || name == "panic" || name == "toString" {
         if args.length() != 1 || args[0][0] == "void" {panic("invalid builtin arguments")}
@@ -628,16 +930,32 @@ func call(name: string, spelling: string, receiver: string, slot: string) -> str
     }
     if library.length() > 0 {
         const count = library.length()-2
-        if args.length() != count {panic("wrong argument count for " + spelling)}
+        if args.length() != count {
+            const message=name+" expects "+toString(count)+" arguments"
+            if library[1]=="$number" {panic(message)}
+            panic(message+", found "+toString(args.length()))
+        }
+        let result = library[1]
+        if result=="$number" {
+            result=args[0][0]
+            if find(numbers,numbers.length(),result).length()==0 {panic(name+" requires numbers")}
+        }
         let values = ""
         let i = 0
         while i < count {
-            compatible(library[i+2],args[i][0],"")
+            let expected=library[i+2]
+            if expected=="$number" {expected=result}
+            compatible(expected,args[i][0],"")
             if i > 0 {values = values + ","}
             values = values + args[i][1]
             i = i + 1
         }
-        return temporary("na_builtin(\"" + name + "\",(NaValue[])\{" + values + "\}," + toString(count) + ")",library[1])
+        let code = "na_builtin(\"" + name + "\",(NaValue[])\{" + values + "\}," + toString(count) + ")"
+        if library[1]=="$number" {
+            const width=find(numbers,numbers.length(),result)
+            if width[1]<"4" {code="na_number_cast("+code+","+width[2]+")"}
+        }
+        return temporary(code,result)
     }
     panic("unknown function " + spelling)
     return []
@@ -654,7 +972,7 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
         if t == "if" {exits = conditional(enclosingResult[0],result)}
         else {
             cursor[0] = cursor[0]-1
-            exits = block(enclosingResult[0],false,result)
+            exits = block(enclosingResult[0],false,result,0)
         }
         if exits {result[0] = "$never"}
         if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {result[1] = temporary(result[1],result[0])[1]}
@@ -663,50 +981,78 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
     if t == "match" {
         const subject = expression(1, false, "", false)
         const ty = subject[0]
-        if ty.length() < 10 || ty.at(0) != "R" || ty.at(ty.length()-1) != ">" {panic("expected Result in match")}
+        const boolean = ty == "bool"
         let okType = ""
         let errType = ""
-        let depth = 0
-        let split = false
-        let i = 7
-        while i < ty.length()-1 {
-            const ch = ty.at(i)
-            if ch == "," && depth == 0 {split = true}
-            else if split {errType = errType + ch}
-            else {okType = okType + ch}
-            if ch == "<" {depth = depth + 1}
-            if ch == ">" {depth = depth - 1}
-            i = i + 1
-        }
+        if !boolean {okType = typePart(ty,"Ok");errType = typePart(ty,"Error")}
         const result = temporary("na_nil()", "$never")
         need("\{")
         let ok = false
         let err = false
+        const entered = reachable[0]
+        let fallthrough = false
+        let watched = noBindings
+        let before = emptyRow
+        let joined = emptyRow
+        if hasOptionals[0] {
+            watched = []
+            before = []
+            joined = []
+            let i = 0
+            while i < active[0] {
+                const local = locals[i]
+                const ty = local[1]
+                if ty.at(ty.length()-1) == "?" {
+                    watched.append(local)
+                    before.append(local[4])
+                    joined.append("")
+                }
+                i += 1
+            }
+        }
         while !take("\}") {
-            const tag = identifier()
-            if ok && err {panic("unreachable Result match arm")}
+            reachable[0] = entered
+            let i = 0
+            while i < watched.length() {watched[i][4] = before[i];i += 1}
+            let tag = ""
+            if boolean && (peek() == "true" || peek() == "false") {tag = consume()}
+            else {tag = identifier()}
+            if ok && err {panic("unreachable match arm")}
             if ok || err {writeInstruction("else ")}
             const start = active[0]
             if tag == "_" {ok = true; err = true; writeInstruction("\{")}
             else {
-                const success = tag == "Ok"
-                if !success && tag != "Err" && tag != "Error" {panic("unknown Result variant " + tag)}
-                if success && ok || !success && err {panic("duplicate Result match arm")}
-                let condition = "na_is_ok(" + subject[1] + ")"
+                const success = tag == "Ok" || tag == "true"
+                let test = "na_is_ok(" + subject[1] + ")"
+                if boolean {
+                    if tag != "true" && tag != "false" {panic("invalid boolean pattern " + tag)}
+                    test = subject[1] + ".as.i"
+                } else if !success && tag != "Err" && tag != "Error" {panic("unknown Result variant " + tag)}
+                if success && ok || !success && err {panic("duplicate match arm")}
                 let payloadType = okType
                 if success {ok = true}
-                else {err = true; payloadType = errType; condition = "!" + condition}
-                writeInstruction("if(" + condition + ")\{")
-                need("(")
-                const name = identifier()
-                need(")")
-                if name != "_" {
-                    const payload = temporary("na_payload("+subject[1]+")",payloadType)
-                    bind(name,payloadType,payload[1],"const",start)
+                else {err = true; payloadType = errType; test = "!" + test}
+                writeInstruction("if(" + test + ")\{")
+                if !boolean {
+                    need("(")
+                    const name = identifier()
+                    need(")")
+                    if name != "_" {
+                        const payload = temporary("na_payload("+subject[1]+")",payloadType)
+                        bind(name,payloadType,payload[1],"const",start)
+                    }
                 }
             }
             need("=>")
-            const arm = expression(1, false, hint, false)
+            let arm: string[] = []
+            if take("return") {
+                if constructing[0] != "" || initializingConstant[0] && deferDepth[0]==0 {panic("return outside a function")}
+                let value = temporary("na_nil()","void")
+                if peek() != "," && peek() != "\}" {value = expression(1,false,enclosingResult[0],false)}
+                compatible(enclosingResult[0],value[0],"")
+                emitReturn(value[1])
+                arm = temporary("na_nil()","$never")
+            } else {arm = expression(1, false, hint, false)}
             let mode = "common"
             if discard {mode = "$discard"}
             if result[5] != "" || arm[5] != "" {
@@ -719,32 +1065,119 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
             result[0] = compatible(result[0],arm[0],mode)
             writeInstruction(result[1] + "=" + arm[1] + ";\}")
             active[0] = start
+            if reachable[0] && arm[0] != "$never" {
+                i = 0
+                while i < watched.length() {
+                    if !fallthrough {joined[i] = watched[i][4]}
+                    else if watched[i][4] == "" {joined[i] = ""}
+                    i += 1
+                }
+                fallthrough = true
+            }
             take(",")
         }
-        if !ok || !err {panic("non-exhaustive Result match")}
+        let i = 0
+        while i < watched.length() {
+            if fallthrough {watched[i][4] = joined[i]} else {watched[i][4] = before[i]}
+            i += 1
+        }
+        reachable[0] = fallthrough
+        if !ok || !err {
+            if boolean {panic("non-exhaustive boolean match")}
+            panic("non-exhaustive Result match")
+        }
         if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {result[1] = temporary(result[1],result[0])[1]}
         return result
     }
     if t == "(" {
-        const v = expression(1, discard && hint == "", hint, operandOnly)
-        need(")")
-        return v
+        const row: string[] = [""]
+        let expected = emptyRow
+        if tuples.length() != 0 && hint != "" && hint.at(0) == "(" {expected = find(tuples,tuples.length(),hint)}
+        let tuple = peek() == ")" || tokens[cursor[0]+1] == ":"
+        // Parentheses preserve the complete hint. A tuple literal takes one hint per element.
+        if !tuple && (expected.length() != 0 || discard || operandOnly || hint != "") {
+            let j = cursor[0]
+            let depth = 0
+            while tokens[j] != "$end" {
+                const ch = tokens[j]
+                if depth == 0 && ch == ")" {break}
+                if depth == 0 && ch == "," {tuple = true; break}
+                if ch == "(" || ch == "[" || ch == "\{" {depth += 1}
+                if ch == ")" || ch == "]" || ch == "\}" {depth -= 1}
+                j += 1
+            }
+        }
+        let names = "|"
+        let values = ""
+        let shape = "("
+        while !take(")") {
+            let label = ""
+            if tokens[cursor[0]+1] == ":" {
+                label = identifier()
+                need(":")
+                if names.contains("|"+label+"|") {panic("duplicate tuple field")}
+                names += label+"|"
+            }
+            let wanted = hint
+            if tuple {
+                wanted = ""
+                if row.length()+1 < expected.length() {wanted = expected[row.length()+1]}
+            }
+            const v = expression(1,!tuple && discard && hint == "",wanted,!tuple && operandOnly)
+            if !tuple && peek() == ")" {need(")"); return v}
+            tuple = true
+            let ty = v[0]
+            if wanted == "" && v[5] != "" {ty = v[5]}
+            if wanted != "" && ty != wanted {
+                let to = wanted
+                let from = ty
+                if to.at(to.length()-1) == "?" {to = typePart(to+"]","")}
+                if from.at(from.length()-1) == "?" {from = typePart(from+"]","")}
+                if find(numbers,numbers.length(),to).length() != 0 && find(numbers,numbers.length(),from).length() != 0 {
+                    compatible(to,from,"")
+                    ty = to
+                    if v[0] != from {ty += "?"}
+                }
+            }
+            if ty == "void" {panic("tuple field cannot be void")}
+            if row.length() > 1 {shape += ","; values += ","}
+            if label != "" {shape += label+":"}
+            shape += ty
+            values += v[1]
+            row.append(label)
+            row.append(ty)
+            if !take(",") {need(")"); break}
+        }
+        shape += ")"
+        row[0] = shape
+        if find(tuples,tuples.length(),shape).length() == 0 {tuples.append(row)}
+        if values == "" {return temporary("na_array(NULL,0)",shape)}
+        return temporary("na_array((NaValue[])\{"+values+"\},"+toString((row.length()-1)/2)+")",shape)
     }
     if t == "[" {
         let expected = ""
-        if hint.length() > 2 && hint.at(hint.length()-1) == "]" {expected = element(hint)}
+        if hint.length() > 2 && hint.at(hint.length()-1) == "]" {expected = typePart(hint,"")}
         let itemType = expected
         const value = temporary("na_array(NULL,0)", "[]")
         if !take("]") {
             let done = false
             while !done {
-                const v = expression(1, false, expected, false)
+                const spread = take("...")
+                let itemHint = expected
+                if spread && expected != "" {itemHint = expected+"[]"}
+                const v = expression(1,false,itemHint,false)
                 let item = v[0]
-                if expected == "" && v[5] != "" {item = v[5]}
+                let append = "na_append"
+                if spread {
+                    if item.at(item.length()-1) != "]" && (item.at(item.length()-1) != ">" || item.split("<")[0] != "List") {panic("spread requires an array")}
+                    item = typePart(item,"")
+                    append = "na_extend"
+                } else if expected == "" && v[5] != "" {item = v[5]}
                 if itemType == "" {itemType = item}
                 else if expected == "" {itemType = compatible(itemType,item,"array")}
-                else {compatible(expected,v[0],"")}
-                writeInstruction("na_append(" + value[1] + "," + v[1] + ");")
+                else if spread {compatible(expected,item,"payload")}
+                else {compatible(expected,item,"")}
+                writeInstruction(append+"("+value[1]+","+v[1]+");")
                 done = take("]")
                 if !done {need(",")}
             }
@@ -778,6 +1211,24 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
         const value = temporary("na_nil()","nil")
         value[2] = "nil literal"
         return value
+    }
+    if t == "let" && hint == "$pattern" {
+        const variant = identifier()
+        if variant != "Ok" && variant != "Err" && variant != "Error" {panic("expected Result variant")}
+        need("(")
+        const name = identifier()
+        need(")")
+        need("=")
+        const subject = expression(1,false,"",false)
+        const payload = typePart(subject[0],variant)
+        let test = "na_is_ok("+subject[1]+")"
+        if variant != "Ok" {test = "!"+test}
+        const condition = temporary("na_bool("+test+")","bool")
+        condition[2] = "pattern"
+        condition[3] = name
+        condition[4] = payload
+        condition[5] = subject[1]
+        return condition
     }
     if t == "$text" {
         need("(")
@@ -901,11 +1352,13 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
         return value
     }
     let binding = find(locals, active[0], t)
-    if binding.length() == 0 {
+    const isLocal = binding.length() > 0
+    if !isLocal {
         let name = t
         let symbol = find(scope, scope.length(), current[0] + "." + name)
         let end = cursor[0]
-        while take(".") {
+        while peek() == "." && "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".contains(tokens[cursor[0]+1].at(0)) {
+            need(".")
             name = name + "." + identifier()
             const candidate = find(scope, scope.length(), current[0] + "." + name)
             if candidate.length() > 0 {symbol = candidate; end = cursor[0]}
@@ -918,6 +1371,36 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
                 symbol = find(exports, exports.length(), symbol[1] + "." + member)
                 if symbol.length() == 0 {panic("module does not export " + member)}
             }
+        }
+        if symbol.length() == 0 && (t == "Map" || t == "Set" || t == "List") || symbol.length() > 0 && symbol[2] == "collection" {
+            let family = t
+            if symbol.length() > 0 {family = symbol[1]}
+            const named = take("::")
+            if named {need("new")}
+            let ty = hint
+            const explicit = peek() == "<"
+            if explicit {ty = readType(family)}
+            if ty.length() <= family.length()+2 || ty.at(ty.length()-1) != ">" || ty.split("<")[0] != family {panic(family+" requires type arguments")}
+            let creation = "na_map()"
+            if family == "Set" {creation = "na_set()"}
+            if family == "List" {creation = "na_array(NULL,0)"}
+            const value = temporary(creation,ty)
+            if family == "Map" && t == "Map" && named && explicit && take("\{") {
+                const keyType = typePart(ty,"key")
+                const valueType = typePart(ty,"value")
+                while !take("\}") {
+                    const key = expression(1,false,"",false)
+                    compatible(keyType,key[0],"payload")
+                    need(":")
+                    const item = expression(1,false,valueType,false)
+                    compatible(valueType,item[0],"")
+                    writeInstruction("na_set_index("+value[1]+","+key[1]+","+item[1]+");")
+                    if !take(",") {need("\}");break}
+                }
+            } else {need("(");need(")")}
+            return value
+        }
+        if symbol.length() > 0 {
             if symbol[2] == "class" && take("::") {
                 const member = identifier()
                 const method = find(methods,methods.length(),symbol[1]+"."+member)
@@ -927,9 +1410,29 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
                 return call(method[1],member,"","")
             }
             if take("(") {return call(symbol[1],t,"","")}
+            if peek()=="<" && find(libraryCalls,libraryCalls.length(),symbol[1]).length()>0 {panic(symbol[1]+" takes no type arguments")}
             binding = find(globals, globals.length(), symbol[1])
         } else if take("(") {
-            if t != "print" && t != "toString" && t != "panic" {panic("unknown function " + t)}
+            if t == "Ok" || t == "Error" || t == "Err" {
+                let ok = "$never"
+                let err = "$never"
+                if hint.length() >= 10 && hint.at(hint.length()-1) == ">" && hint.split("<")[0] == "Result" {
+                    ok = typePart(hint,"Ok")
+                    err = typePart(hint,"Error")
+                }
+                let expected = err
+                if t == "Ok" {expected = ok}
+                let payloadHint = expected
+                if expected == "$never" {payloadHint = ""}
+                if peek() == ")" {panic(t+" expects a payload")}
+                const payload = expression(1,false,payloadHint,false)
+                if !take(")") {panic(t+" expects a payload")}
+                if payload[0] == "void" {panic("Result payload cannot be void")}
+                if expected != "$never" {compatible(expected,payload[0],"")}
+                else if t == "Ok" {ok = payload[0]} else {err = payload[0]}
+                return temporary("na_result("+toString(t=="Ok")+","+payload[1]+")","Result<"+ok+","+err+">")
+            }
+            if t != "print" && t != "toString" && t != "panic" && t != "sum" {panic("unknown function " + t)}
             return call(t,t,"","")
         }
     } else if peek() == "(" {panic("binding is not callable: " + t)}
@@ -943,26 +1446,70 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
         }
     }
     let ty = binding[1]
-    if binding.length() > 4 && binding[4] != "" {ty = element(ty+"]")}
-    const value = temporary(binding[2],ty)
+    let storage = binding[2]
+    let boxed = false
+    if !isLocal {
+        if ty == "" {panic("unknown variable "+t)}
+        storage = "(na_global_state["+binding[4]+"]==2?"+storage+":na_global_"+binding[0]+"())"
+    } else {
+        let level = 0
+        while level < deferDepth[0] {
+            const atRegistration = find(locals,captureBounds[level],t)
+            if atRegistration.length() > 0 && atRegistration[2] == storage {
+                const captured = captures[level]
+                if find(captured,captured.length(),t).length() == 0 {captured.append(binding)}
+                if binding[3] == "let" {
+                    const flag = find(boxes,boxCount[0],binding[5])
+                    flag[1] = "1"
+                    binding[6] = "1"
+                }
+            }
+            level += 1
+        }
+        if binding[5] != "" {
+            boxed = binding[6] == "1"
+            storage = "("+binding[5]+"?na_index("+storage+",na_int(0)):"+storage+")"
+        }
+        if !boxed && binding[4] != "" {ty = typePart(ty+"]","")}
+    }
+    const value = temporary(storage,ty)
     value[2] = binding[3]
     value[3] = binding[2]
-    if binding.length() > 4 {
+    if isLocal {
         value[4] = t
-        if binding[4] == "derived" {value[5] = binding[1]}
+        if !boxed && binding[4] == "derived" {value[5] = binding[1]}
     }
     return value
 }
 
 func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool) -> string[] {
     const destination = hint
-    if hint.length()>1 && hint.at(hint.length()-1)=="?" {hint = element(hint+"]")}
+    if hint.length()>1 && hint.at(hint.length()-1)=="?" {hint = typePart(hint+"]","")}
     let atomHint = hint
     // Only the complete expression takes a contextual type. A cast or operator consumes its operand first.
     if hint != "" && peek() != "$end" {
         const token = peek()
         let end = cursor[0] + 1
         if token == "-" && "0123456789".contains(tokens[end].at(0)) {end = end + 1}
+        let call = end
+        let typedCall = token == "Ok" || token == "Err" || token == "Error"
+        if hint.at(hint.length()-1) == ">" {
+            const family = hint.split("<")[0]
+            if family == "Map" || family == "Set" || family == "List" {
+                typedCall = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".contains(token.at(0))
+                while typedCall && (tokens[call] == "." || tokens[call] == "::") {call += 2}
+            }
+        }
+        if typedCall && tokens[call] == "(" {
+            end = call
+            let depth = 1
+            end += 1
+            while depth > 0 && tokens[end] != "$end" {
+                if tokens[end] == "(" {depth += 1}
+                if tokens[end] == ")" {depth -= 1}
+                end += 1
+            }
+        }
         if token == "(" || token == "[" || token == "\{" || token == "match" || token == "if" {
             let conditions = 0
             if token == "if" || token == "match" {conditions = 1} else {end -= 1}
@@ -998,43 +1545,76 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
         }
         if discard {while tokens[end] == ";" {end = end + 1}}
         const next = tokens[end]
-        if next == "." || next == "?." || next == "[" || next == "as" && minimum <= 6 || precedence(next) >= minimum || discard && next != "\}" {atomHint = ""}
-        if operandOnly && (token == "match" || token == "[") {atomHint = ""}
+        if next == "." || next == "?." || next == "?" || next == "[" || next == "as" && minimum <= 6 || precedence(next) >= minimum || discard && next != "\}" {atomHint = ""}
+        if operandOnly && (token == "match" || token == "[" || token == "(" && tuples.length() != 0 && hint.at(0) == "(") {atomHint = ""}
     }
     let left = atom(discard && atomHint == "", atomHint, operandOnly)
     let more = true
     while more {
-        if left[0] == "$discard" && (peek() == "[" || peek() == "." || peek() == "?." || peek() == "as" || precedence(peek()) >= minimum) {
+        if left[0] == "$discard" && (peek() == "[" || peek() == "." || peek() == "?." || peek() == "?" || peek() == "as" || precedence(peek()) >= minimum) {
             if left[2] == "optional void" {panic("incompatible types void and nil")}
             panic("incompatible Result match arms")
         }
-        if take("[") {
+        if take("?") {
+            if initializingConstant[0] && deferDepth[0]==0 {panic("result propagation outside a function")}
+            const enclosingType = enclosingResult[0]
+            if constructing[0] != "" || enclosingType.at(enclosingType.length()-1) != ">" || enclosingType.split("<")[0] != "Result" {panic("? requires enclosing Result return type")}
+            if left[2] == "map get" {
+                const value = typePart(left[0]+"]","")
+                code[lines[0]-1] = left[1]+"=na_builtin(\"Map.require\",(NaValue[])\{"+left[3]+","+left[4]+"\},2);"
+                left[0] = "Result<"+value+",string>"
+            }
+            const operand = left[0]
+            if operand.at(operand.length()-1) != ">" || operand.split("<")[0] != "Result" {panic("? requires a Result operand")}
+            compatible(typePart(enclosingType,"Error"),typePart(operand,"Error"),"")
+            writeInstruction("if(!na_is_ok("+left[1]+"))\{")
+            emitReturn(left[1])
+            writeInstruction("\}")
+            left = temporary("na_payload("+left[1]+")",typePart(operand,"Ok"))
+        } else if take("[") {
             const index = expression(1, false, "", false)
-            compatible("int",index[0],"")
             need("]")
+            const ty = left[0]
             const container = left[1]
-            left = temporary("na_index(" + container + "," + index[1] + ")",element(left[0]))
+            const map = ty.length() > 4 && ty.at(0) == "M" && ty.at(ty.length()-1) == ">" && ty.split("<")[0] == "Map"
+            let item = ""
+            if map {
+                compatible(typePart(ty,"key"),index[0],"payload")
+                item = typePart(ty,"value")+"?"
+            } else {compatible("int",index[0],"payload");item = typePart(ty,"")}
+            left = temporary("na_index(" + container + "," + index[1] + ")",item)
             left[2] = "index"
+            if map {left[2] = "map index"}
             left[3] = container
             left[4] = index[1]
         } else if peek() == "." || peek() == "?." {
             const optional = consume() == "?."
-            const method = identifier()
+            let method = ""
+            if !optional && "0123456789".contains(peek().at(0)) {method = consume()}
+            else {method = identifier()}
             let result: string[] = []
             if optional {
                 let ty = left[0]
                 if left[5] != "" && (left[2] == "let" || left[2] == "const") {ty = left[5]}
                 if ty.length() < 2 || ty.at(ty.length()-1) != "?" {
                     if !checkingLoopWrites[0] {panic("optional access requires an optional receiver")}
+                    provisionalChecks[0] += 1
                     ty = ty+"?"
                 }
                 // Keep the receiver rooted and emit argument evaluation inside its non-nil branch.
                 result = temporary("na_nil()", "")
                 writeInstruction("if("+left[1]+".tag!=NA_NIL)\{")
-                left[0] = element(ty+"]")
+                left[0] = typePart(ty+"]","")
                 left[2] = ""
             }
-            if find(classes,classes.length(),left[0]).length() > 0 {
+            let shape = emptyRow
+            if tuples.length() > 0 && left[0].at(0) == "(" {shape = find(tuples,tuples.length(),left[0])}
+            if shape.length() > 0 {
+                let i = 1
+                while i < shape.length() && shape[i] != method && toString((i-1)/2) != method {i += 2}
+                if i == shape.length() {panic("unknown tuple field "+method)}
+                left = temporary("na_index("+left[1]+",na_int("+toString((i-1)/2)+"))",shape[i+1])
+            } else if find(classes,classes.length(),left[0]).length() > 0 {
                 const key = left[0]+"."+method
                 if take("(") {
                     const member = find(methods,methods.length(),key)
@@ -1055,9 +1635,39 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 }
             } else {
                 need("(")
-                if method == "length" {
+                let family = ""
+                if left[0].at(left[0].length()-1) == ">" {family = left[0].split("<")[0]}
+                if (family == "Map" || family == "Set") && method != "length" {
+                    const receiver = left[1]
+                    let ty = ""
+                    let itemType = ""
+                    if family == "Map" {itemType = typePart(left[0],"key")} else {itemType = typePart(left[0],"member")}
+                    const key = expression(1,false,itemType,false)
+                    compatible(itemType,key[0],"")
+                    let args = receiver+","+key[1]
+                    let count = 2
+                    if method == "contains" {ty = "bool"}
+                    else if family == "Set" && method == "add" {ty = "void"}
+                    else if family == "Map" && (method == "get" || method == "require" || method == "set") {
+                        const valueType = typePart(left[0],"value")
+                        if method == "set" {
+                            need(",")
+                            const item = expression(1,false,valueType,false)
+                            compatible(valueType,item[0],"")
+                            args = args+","+item[1]
+                            count = 3
+                            ty = "void"
+                        } else if method == "get" {ty = valueType+"?"}
+                        else {ty = "Result<"+valueType+",string>"}
+                    } else {panic("unknown collection method "+method)}
                     need(")")
-                    if left[0] != "string" {element(left[0])}
+                    left = temporary("na_builtin(\""+family+"."+method+"\",(NaValue[])\{"+args+"\},"+toString(count)+")",ty)
+                    if method == "get" {left[2]="map get";left[3]=receiver;left[4]=key[1]}
+                } else if method == "sum" {
+                    left = call("sum","sum",left[1],left[0])
+                } else if method == "length" {
+                    need(")")
+                    if left[0] != "string" && family != "Map" && family != "Set" {typePart(left[0],"")}
                     left = temporary("na_length("+left[1]+")","int")
                 } else if left[0] == "string" && method != "at" {
                     const lib = find(libraryCalls,libraryCalls.length(),"std.strings."+method)
@@ -1072,12 +1682,15 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                     left = temporary("na_builtin(\"string."+method+"\",(NaValue[])\{"+values+"\},"+toString(lib.length()-2)+")",lib[1])
                 } else {
                     let expected = ""
-                    if method == "append" {expected = element(left[0])}
+                    if method == "append" {expected = typePart(left[0],"")}
                     const arg = expression(1, false, expected, false)
                     need(")")
                     if method == "append" {
-                        compatible(element(left[0]),arg[0],"")
+                        compatible(typePart(left[0],""),arg[0],"")
                         left = temporary("na_append("+left[1]+","+arg[1]+")","void")
+                    } else if method == "get" {
+                        compatible("int",arg[0],"")
+                        left = temporary("na_builtin(\"Array.get\",(NaValue[])\{"+left[1]+","+arg[1]+"\},2)",typePart(left[0],"")+"?")
                     } else if method == "at" {
                         compatible("string",left[0],"")
                         compatible("int",arg[0],"")
@@ -1099,11 +1712,11 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 left = result
             }
         } else if minimum <= 6 && take("as") {
-            const dest = readType()
+            const dest = readType("")
             let target = dest
             let source = left[0]
-            if dest.at(dest.length()-1) == "?" {target = element(dest+"]")}
-            if source.at(source.length()-1) == "?" {source = element(source+"]")}
+            if dest.at(dest.length()-1) == "?" {target = typePart(dest+"]","")}
+            if source.at(source.length()-1) == "?" {source = typePart(source+"]","")}
             compatible("$number",target,"")
             if source != "nil" || target == dest {compatible("$number",source,"")}
             const width = find(numbers,numbers.length(),target)
@@ -1126,9 +1739,10 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 if left[0] != "nil" {
                     let ty = left[0]
                     if left[5] != "" && (left[2] == "let" || left[2] == "const") {ty = left[5]}
-                    if ty.at(ty.length()-1) == "?" {inner = element(ty+"]")}
+                    if ty.at(ty.length()-1) == "?" {inner = typePart(ty+"]","")}
                     else {
                         if !checkingLoopWrites[0] {panic("left operand of ?? must be optional")}
+                        provisionalChecks[0] += 1
                         inner = ty
                     }
                 }
@@ -1155,10 +1769,14 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 let next = precedence(op) + 1
                 if assignment || op == "**" {next = next - 1}
                 let target = left[0]
+                if assignment && left[2] == "map index" {
+                    if op != "=" {panic("compound map assignment requires an existing value; use get and ??")}
+                    target = typePart(left[0]+"]","")
+                }
                 let local = emptyRow
-                if op == "=" && left[2] == "let" && hasOptionals[0] {
+                if assignment && left[2] == "let" && (hasOptionals[0] || deferEnabled[0]) {
                     local = find(locals,active[0],left[4])
-                    target = local[1]
+                    if op == "=" {target = local[1]}
                 }
                 let right = expression(next, false, target, !assignment)
                 if assignment && op != "=" {
@@ -1180,7 +1798,12 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                                 if right[2] == "nil literal" && left[5] != "" && (left[2] == "let" || left[2] == "const") {lhs = left[5]}
                                 if left[2] == "nil literal" && right[5] != "" && (right[2] == "let" || right[2] == "const") {rhs = right[5]}
                             }
+                            if (operation == "==" || operation == "!=") && tuples.length() > 0 && lhs.at(0) == "(" && rhs.at(0) == "(" {
+                                if compatible(lhs,rhs,"$accept") == "$discard" && compatible(rhs,lhs,"$accept") == "$discard" {panic("incompatible tuple comparison")}
+                            }
                             ty = compatible(lhs,rhs,"common")
+                        } else if left[0] == "nil" && right[0] != "nil" && right[0].at(right[0].length()-1) != "?" && right[5] == "" || right[0] == "nil" && left[0] != "nil" && left[0].at(left[0].length()-1) != "?" && left[5] == "" {
+                            provisionalChecks[0] += 1
                         }
                         if ty == "void" {panic("void operand")}
                         if operation == "==" || operation == "!=" {ty = "bool"}
@@ -1212,9 +1835,13 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                     if op == "=" && local.length() > 0 && (right[0] == "nil" || right[0].at(right[0].length()-1) == "?") {
                         local[4] = ""
                     }
-                    if left[2] == "let" {writeInstruction(left[3]+"="+right[1]+";")}
+                    if left[2] == "let" {
+                        let store = left[3]+"="+right[1]+";"
+                        if deferEnabled[0] {store = "if("+local[5]+")na_set_index("+left[3]+",na_int(0),"+right[1]+");else "+store}
+                        writeInstruction(store)
+                    }
                     else if left[2] == "mut" {writeInstruction("na_set_field("+left[3]+","+left[4]+","+right[1]+");")}
-                    else if left[2] == "index" {writeInstruction("na_set_index("+left[3]+","+left[4]+","+right[1]+");")}
+                    else if left[2] == "index" || left[2] == "map index" {writeInstruction("na_set_index("+left[3]+","+left[4]+","+right[1]+");")}
                     else {panic("assignment requires a mutable variable or array index")}
                     right[0] = target
                     right[2] = ""
@@ -1238,7 +1865,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
     if (hint == "float" || hint == "f32") && (!discard || peek() == "\}") {
         let actual = left[0]
         const optional = actual.at(actual.length()-1) == "?"
-        if optional && destination != hint {actual = element(actual+"]")}
+        if optional && destination != hint {actual = typePart(actual+"]","")}
         const from = find(numbers,numbers.length(),actual)
         if from.length() > 0 && actual != hint && (!operandOnly || left[2] == "float literal") {
             if hint == "float" || actual != "float" || left[2] == "float literal" || left[2] == "signed float literal" {
@@ -1252,6 +1879,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
 }
 
 func bind(name: string, ty: string, storage: string, mutability: string, start: int) {
+    if ty == "nil" {panic("cannot infer value type for "+name)}
     if (name=="this" || name=="super") && mutability!="this" {panic("reserved variable name "+name)}
     let i = start
     while i < active[0] {
@@ -1259,7 +1887,17 @@ func bind(name: string, ty: string, storage: string, mutability: string, start: 
         i = i+1
     }
     if ty.at(ty.length()-1) == "?" {hasOptionals[0] = true}
-    let symbol: string[] = [name,ty,storage,mutability,""]
+    let flag = ""
+    if deferEnabled[0] && mutability == "let" {
+        flag = "box_"+toString(cursor[0])+"_"+name
+        if find(boxes,boxCount[0],flag).length() == 0 {
+            const row: string[] = [flag,"0"]
+            if boxCount[0] < boxes.length() {boxes[boxCount[0]] = row} else {boxes.append(row)}
+            boxCount[0] += 1
+        }
+        writeInstruction("if("+flag+")"+storage+"=na_array(&"+storage+",1);")
+    }
+    let symbol: string[] = [name,ty,storage,mutability,"",flag,""]
     if active[0] < locals.length() {locals[active[0]] = symbol}
     else {locals.append(symbol)}
     active[0] = active[0]+1
@@ -1267,10 +1905,15 @@ func bind(name: string, ty: string, storage: string, mutability: string, start: 
 func emitReturn(slot: string) {
     let result=slot
     if constructing[0]!="" {result=constructing[0]}
-    writeInstruction("na_leave(&frame);return "+result+";")
+    if deferEnabled[0] {
+        if deferDepth[0] == 0 {writeInstruction(deferSlots[2]+"="+result+";")}
+        writeInstruction("goto defer_dispatch;")
+    } else {writeInstruction("\{NaValue value="+result+";na_leave(&frame);free(allocated);return value;\}")}
 }
 func conditional(resultType: string, value: string[]) -> bool {
-    const condition = expression(1, false, "", false)
+    let condition: string[] = []
+    if peek() == "let" {condition = atom(false,"$pattern",false)}
+    else {condition = expression(1,false,"",false)}
     compatible("bool",condition[0],"")
     let guarded = emptyRow
     let inner = ""
@@ -1278,7 +1921,7 @@ func conditional(resultType: string, value: string[]) -> bool {
         guarded = find(locals,active[0],condition[3])
         if guarded.length() > 0 {
             const ty = guarded[1]
-            if ty.at(ty.length()-1) == "?" {inner = element(ty+"]")}
+            if ty.at(ty.length()-1) == "?" {inner = typePart(ty+"]","")}
         }
     }
     const entered = reachable[0]
@@ -1298,8 +1941,15 @@ func conditional(resultType: string, value: string[]) -> bool {
         }
     }
     if inner != "" && condition[2] == "!=" {guarded[4] = "guard"}
-    writeInstruction("if("+condition[1]+".as.i)")
-    const thenExits = block(resultType,false,value)
+    writeInstruction("if("+condition[1]+".as.i)\{")
+    const outer = active[0]
+    if condition[2] == "pattern" && condition[3] != "_" {
+        const payload = temporary("na_payload("+condition[5]+")",condition[4])
+        bind(condition[3],condition[4],payload[1],"const",outer)
+    }
+    const thenExits = block(resultType,false,value,0)
+    active[0] = outer
+    writeInstruction("\}")
     let first = value[0]
     if thenExits {first = "$never"}
     let firstInferred = first
@@ -1324,7 +1974,7 @@ func conditional(resultType: string, value: string[]) -> bool {
             let next = cursor[0]+1
             while tokens[next]==";" {next += 1}
             emptyElse = tokens[next]=="\}"
-            elseExits = block(resultType,false,value)
+            elseExits = block(resultType,false,value,0)
         }
         writeInstruction("\}")
         if !emptyElse {
@@ -1349,7 +1999,7 @@ func conditional(resultType: string, value: string[]) -> bool {
     reachable[0] = reachable[0] || yesReached
     return thenExits && elseExits
 }
-func block(resultType: string, tail: bool, value: string[]) -> bool {
+func block(resultType: string, tail: bool, value: string[], iterationBindings: int) -> bool {
     need("\{")
     writeInstruction("\{")
     const start = active[0]
@@ -1376,13 +2026,30 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
                 }
                 i=i+1
             }
+        } else if (peek() == "let" || peek() == "const") && tokens[cursor[0]+1] == "(" {
+            const mode = consume()
+            need("(")
+            const names = [identifier()]
+            while take(",") {names.append(identifier())}
+            need(")")
+            need("=")
+            const rhs = expression(1,false,"",false)
+            const shape = find(tuples,tuples.length(),rhs[0])
+            if shape.length() != names.length()*2+1 {panic("destructuring expects a tuple of "+toString(names.length())+" elements")}
+            let i = 0
+            while i < names.length() {
+                const ty = shape[2*i+2]
+                const slot = temporary("na_index("+rhs[1]+",na_int("+toString(i)+"))",ty)
+                bind(names[i],ty,slot[1],mode,start-iterationBindings)
+                i += 1
+            }
         } else if peek() == "let" || peek() == "const" || tokens[cursor[0]+1] == ":=" {
             const short = tokens[cursor[0]+1] == ":="
             let mode = "let"
             if !short {mode = consume()}
             const name = identifier()
             let ty = ""
-            if !short && take(":") {ty = readType()}
+            if !short && take(":") {ty = readType("")}
             let init: string[] = []
             if short {need(":="); init = expression(1,false,"",false)}
             else if take("=") {init = expression(1, false, ty, false)}
@@ -1396,10 +2063,51 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
             compatible(ty,init[0],"")
             if ty == "[]" || ty == "void" || ty == "nil" {panic("binding requires a concrete type")}
             const storage = temporary(init[1],ty)
-            bind(name,ty,storage[1],mode,start)
+            bind(name,ty,storage[1],mode,start-iterationBindings)
             if derivedAlias {locals[active[0]-1][4] = "derived"}
+        } else if take("defer") {
+            if !deferEnabled[0] {panic("defer requires a function body")}
+            const site = toString(cursor[0]-1)
+            const depth = deferDepth[0]
+            const captured: string[][] = []
+            if depth == captures.length() {captures.append(captured); captureBounds.append(active[0]); cleanupLoops.append(loops[0])}
+            else {captures[depth] = captured; captureBounds[depth] = active[0]; cleanupLoops[depth] = loops[0]}
+            const savedType = enclosingResult[0]
+            const savedConstructor = constructing[0]
+            const wasReachable = reachable[0]
+            const flow: string[] = []
+            if hasOptionals[0] {
+                let i = 0
+                while i < active[0] {flow.append(locals[i][4]); i += 1}
+            }
+            deferDepth[0] += 1
+            enclosingResult[0] = "void"
+            constructing[0] = ""
+            reachable[0] = true
+            writeInstruction("goto register_"+site+";")
+            writeInstruction("run_"+site+":;")
+            expression(1,false,"",false)
+            writeInstruction("goto defer_dispatch;")
+            deferDepth[0] = depth
+            enclosingResult[0] = savedType
+            constructing[0] = savedConstructor
+            reachable[0] = wasReachable
+            let i = 0
+            while i < flow.length() {locals[i][4] = flow[i]; i += 1}
+            writeInstruction("D_"+site+":;")
+            let values = deferSlots[0]+",na_int("+site+")"
+            i = 0
+            while i < captured.length() {
+                const storage = captured[i][2]
+                writeInstruction(storage+"=na_index("+deferSlots[1]+",na_int("+toString(i+2)+"));")
+                values = values+","+storage
+                i += 1
+            }
+            writeInstruction("goto run_"+site+";")
+            writeInstruction("register_"+site+":;")
+            writeInstruction(deferSlots[0]+"=na_array((NaValue[])\{"+values+"\},"+toString(captured.length()+2)+");")
         } else if take("return") {
-            if constructing[0]!="" {panic("return outside a function")}
+            if constructing[0]!="" || initializingConstant[0] && deferDepth[0]==0 {panic("return outside a function")}
             if peek() == ";" || peek() == "\}" {
                 compatible("void",resultType,"")
                 emitReturn("na_nil()")
@@ -1412,20 +2120,34 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
             reachable[0] = false
         } else if peek() == "while" || peek() == "loop" || peek() == "for" {
             const kind = consume()
+            let unpacked = 0
             const outer = active[0]
             if kind == "for" {
-                const name = identifier()
+                const names = [identifier()]
+                while take(",") {names.append(identifier())}
                 need("in")
                 const items = expression(1,false,"",false)
                 const ty = items[0]
                 let item = ""
-                if ty.at(ty.length()-1) == "]" {item = element(ty)}
+                if ty.at(ty.length()-1) == "]" || ty.at(ty.length()-1) == ">" && ty.split("<")[0] == "List" {item = typePart(ty,"")}
                 else if ty.length() > 7 && ty.split("<")[0] == "Range" && ty.at(ty.length()-1) == ">" {
                     item = ty.split("<")[1].split(">")[0]
                 } else {panic("cannot iterate "+ty)}
                 writeInstruction("for(int64_t i=0;i<na_length("+items[1]+").as.i;i++)\{na_safepoint();")
                 const binding = temporary("na_index("+items[1]+",na_int(i))",item)
-                bind(name,item,binding[1],"const",outer)
+                if names.length() == 1 {bind(names[0],item,binding[1],"const",outer)}
+                else {
+                    unpacked = names.length()
+                    const shape = find(tuples,tuples.length(),item)
+                    if shape.length() != names.length()*2+1 {panic("destructuring expects a tuple of "+toString(names.length())+" elements")}
+                    let i = 0
+                    while i < names.length() {
+                        const ty = shape[2*i+2]
+                        const slot = temporary("na_index("+binding[1]+",na_int("+toString(i)+"))",ty)
+                        bind(names[i],ty,slot[1],"const",outer)
+                        i += 1
+                    }
+                }
             } else {writeInstruction("for(;;)\{na_safepoint();")}
             // A for iterable runs once. A while condition and every loop body run again on the back edge.
             const entry = cursor[0]
@@ -1440,12 +2162,14 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
             let again = noWrites
             let leave = noWrites
             let discover = false
+            let boxedAtHeader = noWrites
             if hasOptionals[0] {
                 subjects = []
                 fixed = []
                 normal = []
                 again = []
                 leave = []
+                if deferEnabled[0] {boxedAtHeader = []}
                 let i = 0
                 while i < active[0] {
                     const local = locals[i]
@@ -1456,7 +2180,8 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
                         normal.append("")
                         again.append(false)
                         leave.append(false)
-                        if local[3] == "let" && local[4] != "" {discover = true}
+                        if deferEnabled[0] {boxedAtHeader.append(local[6] == "1")}
+                        if local[3] == "let" && (local[4] != "" || deferEnabled[0] && local[6] != "1") {discover = true}
                     }
                     i += 1
                 }
@@ -1466,18 +2191,25 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
                 continuedNil.append(again)
                 exitedNil.append(leave)
                 reachableBreak.append(false)
+                reachableContinue.append(false)
             } else {
                 loopBindings[level] = subjects
                 continuedNil[level] = again
                 exitedNil[level] = leave
             }
+            const provisional = provisionalChecks[0]
             let natural = kind != "loop"
             while true {
                 reachable[0] = entered
                 reachableBreak[level] = false
+                reachableContinue[level] = false
                 let i = 0
                 while i < subjects.length() {
                     subjects[i][4] = fixed[i]
+                    if deferEnabled[0] {
+                        subjects[i][6] = ""
+                        if boxedAtHeader[i] {subjects[i][6] = "1"}
+                    }
                     again[i] = false
                     leave[i] = false
                     i += 1
@@ -1486,18 +2218,25 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
                 let guarded = emptyRow
                 let inner = ""
                 let op = ""
+                const conditionScope = active[0]
                 if kind == "while" {
-                    const condition = expression(1, false, "", false)
+                    let condition: string[] = []
+                    if peek() == "let" {condition = atom(false,"$pattern",false)}
+                    else {condition = expression(1,false,"",false)}
                     compatible("bool",condition[0],"")
                     writeInstruction("if(!"+condition[1]+".as.i)break;")
                     op = condition[2]
+                    if op == "pattern" && condition[3] != "_" {
+                        const payload = temporary("na_payload("+condition[5]+")",condition[4])
+                        bind(condition[3],condition[4],payload[1],"const",conditionScope)
+                    }
                     natural = op != "true"
                     if op == "false" {reachable[0] = false}
                     if op == "!=" || op == "==" {
                         guarded = find(locals,active[0],condition[3])
                         if guarded.length() > 0 {
                             const ty = guarded[1]
-                            if ty.at(ty.length()-1) == "?" {inner = element(ty+"]")}
+                            if ty.at(ty.length()-1) == "?" {inner = typePart(ty+"]","")}
                         }
                     }
                 }
@@ -1509,11 +2248,16 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
                 }
                 if inner != "" && op == "!=" {guarded[4] = "derived"}
                 loops[0] += 1
-                block(resultType,false,emptyRow)
+                block(resultType,false,emptyRow,unpacked)
+                active[0] = conditionScope
                 loops[0] -= 1
                 let changed = false
                 i = 0
                 while i < subjects.length() {
+                    if deferEnabled[0] && (reachable[0] || reachableContinue[level] || provisionalChecks[0] > provisional) && !boxedAtHeader[i] && subjects[i][6] == "1" {
+                        boxedAtHeader[i] = true
+                        changed = true
+                    }
                     if fixed[i] != "" && (again[i] || reachable[0] && subjects[i][4] == "") {
                         fixed[i] = ""
                         changed = true
@@ -1525,6 +2269,7 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
                     if enclosingCheck {break}
                     discover = false
                 }
+                provisionalChecks[0] = provisional
                 cursor[0] = entry
                 lines[0] = savedLines
                 nextSlot[0] = savedSlots
@@ -1545,11 +2290,11 @@ func block(resultType: string, tail: bool, value: string[]) -> bool {
             active[0] = outer
             writeInstruction("\}")
         } else if peek() == "break" || peek() == "continue" {
-            if loops[0] == 0 {panic("loop control outside loop")}
+            if loops[0] == 0 || deferDepth[0] > 0 && loops[0] == cleanupLoops[deferDepth[0]-1] {panic("loop control outside loop")}
             const control = consume()
             const level = loops[0]-1
             if reachable[0] {
-                if control == "break" {reachableBreak[level] = true}
+                if control == "break" {reachableBreak[level] = true} else {reachableContinue[level] = true}
                 const subjects = loopBindings[level]
                 let i = 0
                 while i < subjects.length() {
@@ -1606,12 +2351,40 @@ func writeInstruction(line: string) {
 func flushFrame() {
     let count = nextSlot[0]
     if count == 0 {count = 1}
-    print("NaValue r["+toString(count)+"]=\{0\};NaFrame frame;na_enter(&frame,r,"+toString(count)+",NULL);")
+    // Limit each native frame's automatic root storage to 256 values.
+    if count > 256 {
+        print("NaValue *const allocated=calloc("+toString(count)+",sizeof(NaValue));if(!allocated)\{fputs(\"Naviary runtime error: out of memory\\n\",stderr);exit(1);\}NaValue *const r=allocated;")
+    } else {print("NaValue *const allocated=NULL;NaValue r["+toString(count)+"]=\{0\};")}
+    print("NaFrame frame;na_enter(&frame,r,"+toString(count)+",NULL);")
     let i = 0
+    if deferEnabled[0] {
+        while i < boxCount[0] {
+            print("enum \{"+boxes[i][0]+"="+boxes[i][1]+"\};")
+            i += 1
+        }
+    }
+    i = 0
     while i < lines[0] {
         print(code[i])
         i = i + 1
     }
+    if deferEnabled[0] {
+        print("defer_dispatch:;if("+deferSlots[0]+".tag!=NA_NIL)\{")
+        print(deferSlots[1]+"="+deferSlots[0]+";"+deferSlots[0]+"=na_index("+deferSlots[1]+",na_int(0));")
+        print("switch(na_index("+deferSlots[1]+",na_int(1)).as.i)\{")
+        i = 0
+        while i < lines[0] {
+            const line = code[i]
+            if line.at(0) == "D" {
+                const label = line.split(":")[0]
+                print("case "+label.split("_")[1]+":goto "+label+";")
+            }
+            i += 1
+        }
+        print("\}\}NaValue value="+deferSlots[2]+";na_leave(&frame);free(allocated);return value;")
+    }
+    deferEnabled[0] = false
+    boxCount[0] = 0
     nextSlot[0] = 0
     lines[0] = 0
 }
@@ -1693,7 +2466,9 @@ func emit() {
             }
             let j=3
             while j<sig.length() {
-                if parameterModes[(j-3)/2]=="mut" {mutableParameters.append([sig[0]+"."+sig[j]])}
+                const passing = parameterModes[(j-3)/2]
+                if passing == "mut" || passing == "...mut" {mutableParameters.append([sig[0]+"."+sig[j]])}
+                if passing.at(0) == "." {variadicFunctions.append([sig[0],toString(j)])}
                 j=j+2
             }
             functions.append(sig)
@@ -1723,7 +2498,7 @@ func emit() {
                 if tokens[cursor[0]+1]!=":" {break}
                 const name=identifier()
                 need(":")
-                const ty=readType()
+                const ty=readType("")
                 const key=owner+"."+name
                 if ty=="void" || name=="this" || name=="super" {panic("invalid field "+name)}
                 if find(fields,fields.length(),key).length()>0 || find(methods,methods.length(),key).length()>0 {panic("duplicate class member "+name)}
@@ -1751,7 +2526,7 @@ func emit() {
                 const bit = ((i-3)/2)%64
                 if i>3 && bit==0 {mask=mask+",UINT64_C(0)"}
                 let ty=primary[i+1]
-                while ty.at(ty.length()-1)=="?" {ty=element(ty+"]")}
+                while ty.at(ty.length()-1)=="?" {ty=typePart(ty+"]","")}
                 if ty!="bool" && find(numbers,numbers.length(),ty).length()==0 {
                     mask=mask+"|(UINT64_C(1)<<"+toString(bit)+")"
                 }
@@ -1766,27 +2541,62 @@ func emit() {
     enclosing[0]=""
     const mainSig=find(functions,functions.length(),"main")
     if mainSig.length()!=3 || mainSig[2]!="native" || mainSig[1]!="int" && mainSig[1]!="void" {panic("invalid entry point")}
-    print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdin),_O_BINARY);\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")
-    active[0]=0
-    let globalIndex=0
-    while globalIndex<initTokens.length() {
-        cursor[0]=initTokens[globalIndex]
-        current[0]=initOwners[globalIndex]
-        identifier()
-        let ty=""
-        if take(":") {ty=readType()}
-        need("=")
-        const init=expression(1, false, ty, false)
-        if ty=="" {
-            ty=init[0]
-            if ty.at(0)=="[" || ty=="nil" || ty=="void" {panic("cannot infer global constant type")}
-        } else {compatible(ty,init[0],"")}
-        globals[globalIndex][1]=ty
-        writeInstruction(globals[globalIndex][2]+"="+init[1]+";")
-        globalIndex=globalIndex+1
+    let n = 0
+    while n < globals.length() {
+        print("static NaValue na_global_"+globals[n][0]+"(void);")
+        n += 1
     }
-    flushFrame()
-    print("na_leave(&frame);NaValue status=f_main();na_leave(&global);na_shutdown();return status.tag==NA_INT?(int)status.as.i:0;\}")
+    initializingConstant[0] = true
+    enclosing[0] = ""
+    enclosingResult[0] = "void"
+    n = 0
+    while n < globalOrder.length() {
+        const index = globalOrder[n]
+        const binding = globals[index]
+        const state = "na_global_state["+toString(index)+"]"
+        print("static NaValue na_global_"+binding[0]+"(void)\{")
+        print("if("+state+"==2)return "+binding[2]+";")
+        print("if("+state+"==1)\{fputs(\"cyclic global initializer\\n\",stderr);exit(1);\}"+state+"=1;")
+        cursor[0] = initTokens[index]
+        current[0] = initOwners[index]
+        active[0] = 0
+        hasOptionals[0] = false
+        reachable[0] = true
+        deferEnabled[0] = globalDefers[index]
+        if deferEnabled[0] {
+            deferSlots[0] = temporary("na_nil()","void")[1]
+            deferSlots[1] = temporary("na_nil()","void")[1]
+            deferSlots[2] = temporary("na_nil()","void")[1]
+        }
+        identifier()
+        let ty = ""
+        if take(":") {ty = readType("")}
+        need("=")
+        const init = expression(1,false,ty,false)
+        if cursor[0] != globalEnds[index] {panic("unexpected token in global initializer")}
+        if ty == "" {
+            ty = init[0]
+            if init[5] != "" {ty = init[5]}
+            if ty == "[]" || ty == "nil" || ty == "void" {panic("cannot infer global constant type")}
+        } else {
+            if ty == "void" {panic("void cannot be used as a value type")}
+            compatible(ty,init[0],"")
+        }
+        binding[1] = ty
+        writeInstruction(binding[2]+"="+init[1]+";"+state+"=2;")
+        emitReturn(binding[2])
+        flushFrame()
+        print("\}")
+        n += 1
+    }
+    initializingConstant[0] = false
+    print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdin),_O_BINARY);\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")
+    n = 0
+    while n < globalOrder.length() {
+        print("na_global_"+globals[globalOrder[n]][0]+"();")
+        n += 1
+    }
+    print("NaValue status=f_main();na_leave(&global);na_shutdown();return status.tag==NA_INT?(int)status.as.i:0;\}")
     let f=0
     while f<functions.length() {
         const sig=functions[f]
@@ -1803,6 +2613,21 @@ func emit() {
             reachable[0]=true
             constructing[0]=""
             missingCount[0]=0
+            if sig[2] != "primary" && peek() == "\{" {
+                let pos = cursor[0]+1
+                let depth = 1
+                while depth > 0 && tokens[pos] != "$end" {
+                    const token = tokens[pos]
+                    if token == "defer" {deferEnabled[0] = true;break}
+                    if token == "\{" {depth += 1} else if token == "\}" {depth -= 1}
+                    pos += 1
+                }
+            }
+            if deferEnabled[0] {
+                deferSlots[0] = temporary("na_nil()","void")[1]
+                deferSlots[1] = temporary("na_nil()","void")[1]
+                deferSlots[2] = temporary("na_nil()","void")[1]
+            }
             if sig[2]=="method" {
                 const self=temporary("self",enclosing[0])
                 bind("this",enclosing[0],self[1],"this",0)
@@ -1831,7 +2656,10 @@ func emit() {
                         const ty=primary[i+1]
                         const binding=find(locals,active[0],primary[i])
                         let value="na_nil()"
-                        if binding.length()>0 && binding[1]==ty {value=binding[2]}
+                        if binding.length()>0 && binding[1]==ty {
+                            value=binding[2]
+                            if binding[5]!="" {value="("+binding[5]+"?na_index("+value+",na_int(0)):"+value+")"}
+                        }
                         else if ty.at(ty.length()-1)=="]" {value=temporary("na_array(NULL,0)",ty)[1]}
                         else if ty.at(ty.length()-1)!="?" {
                             if missingCount[0]<missingFields.length() {missingFields[missingCount[0]]=primary[i]}
@@ -1852,14 +2680,14 @@ func emit() {
                     constructing[0]=object[1]
                     bind("this",owner,object[1],"this",0)
                     enclosingResult[0] = "void"
-                    block("void",true,emptyRow)
+                    block("void",true,emptyRow,0)
                     if missingCount[0]>0 {panic("constructor leaves a required field uninitialized")}
                 }
                 emitReturn(object[1])
                 constructing[0]=""
             } else {
                 enclosingResult[0] = sig[1]
-                const exits=block(sig[1],true,emptyRow)
+                const exits=block(sig[1],true,emptyRow,0)
                 if sig[1]=="void" {emitReturn("na_nil()")}
                 else if !exits {panic("missing return in "+spelling)}
             }
@@ -1884,13 +2712,23 @@ func main() {
     print("#define NA_LABEL(x) NA_LABEL_RAW(x)")
     exports.append(["std.io", "std.io", "module", "std", "io"])
     exports.append(["std.strings", "std.strings", "module", "std", "strings"])
+    exports.append(["std.math", "std.math", "module", "std", "math"])
+    exports.append(["std.collections","std.collections","module","std","collections"])
+    const collections = ["List","Map","Set"]
+    let c = 0
+    while c < collections.length() {
+        const name = collections[c]
+        exports.append(["std.collections."+name,name,"collection","std.collections",name])
+        c += 1
+    }
     let builtin = 0
     while builtin < libraryCalls.length() {
         const full = libraryCalls[builtin][0]
-        let module = "std.strings"
-        if full.contains("std.io.") {module = "std.io"}
+        let module = "std."
+        let i = module.length()
+        while full.at(i)!="." {module=module+full.at(i);i=i+1}
+        i=i+1
         let member = ""
-        let i = module.length()+1
         while i < full.length() {member = member + full.at(i); i = i+1}
         exports.append([full,full,"item",module,member])
         builtin = builtin+1
@@ -1898,6 +2736,7 @@ func main() {
     declare("")
     checking[0] = true
     print("static NaValue g["+toString(globals.length()+1)+"];")
+    if globals.length()>0 {print("static unsigned char na_global_state["+toString(globals.length())+"];")}
     cursor[0]=0
     emit()
 }

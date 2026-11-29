@@ -10,7 +10,7 @@ Range requires a signed integer element type	Range requires a signed integer ele
 operator '..' does not accept bool and int	expected $integer, found bool	func main(){for n in false..2{print(n)}}
 assignment requires a mutable variable, field, or index	assignment requires a mutable variable or array index	func main(){for n in 0..2{n+=1}}
 cannot iterate string	cannot iterate string	func main(){for x in "Rio"{print(x)}}
-Range<int> is not indexable	expected a typed array, found Range<int>	func main(){let a=1..3;print(a[1])}
+Range<int> is not indexable	expected an indexable array, found Range<int>	func main(){let a=1..3;print(a[1])}
 invalid float or value outside float range, found "1e309"	invalid float or value outside float range	func main(){print(1e309)}
 invalid float or value outside float range, found "1.799e308"	invalid float or value outside float range	func main(){print(-1.799e308)}
 invalid float or value outside float range, found "1e"	invalid float or value outside float range	func main(){print(1e)}
@@ -38,3 +38,11 @@ function main: cannot cast float to bool	expected $number, found bool	func main(
 function main: expected float, found bool	expected float, found bool	func main(){let a:float[]=[true]}
 function main: operator '%' does not accept f32 and f32	expected $integer, found f32	func main(){let v:f32=0.0; v %= 1}
 function main: expected f32, found float	expected f32, found float	func main(){let f:f32=0.0;let d:float=1; f += d}
+std.math.pow expects 2 arguments, found 1	std.math.pow expects 2 arguments, found 1	import std.math as numbers; func main(){numbers.pow(2)}
+std.math.max expects 2 arguments	std.math.max expects 2 arguments	import std.math.max as greatest; func main(){greatest(3)}
+std.math.abs requires numbers	std.math.abs requires numbers	import std.math.*; func main(){let n:int?=3;abs(n)}
+expected f32, found float	expected f32, found float	import std.math.*; func main(){let s:f32=2;let d:f64=3;min(s,d)}
+integer literal exceeds i8	integer literal out of range for i8	import std.math.*; func main(){let b:i8=7;max(b,128)}
+builtins take positional arguments	builtins take positional arguments	import std.math.sin; func main(){sin(x:0)}
+std.math.sin takes no type arguments	std.math.sin takes no type arguments	import std.math.sin; func main(){sin<int>(0)}
+expected float, found string	expected float, found string	import std.math.sqrt; func main(){sqrt("9")}

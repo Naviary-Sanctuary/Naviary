@@ -76,7 +76,10 @@ jobs:
             "$python" compiler/tests/spec_conformance.py "$cli" | tee "$dir/probes-$pass.log"
             cmp "$dir/probes-1.log" "$dir/probes-$pass.log"
             if [[ "$RUNNER_OS" != Windows ]]; then
-              compiler/bootstrap/verify.sh "$PWD/$cli"
+              report="$PWD/$dir/bootstrap-$pass.log"
+              NAVIARY_BOOTSTRAP_REPORT="$report" compiler/bootstrap/verify.sh "$PWD/$cli"
+              cmp "$PWD/$dir/bootstrap-1.log" "$report"
+              sed "s/^/STANDALONE $pass /" "$report"
             fi
           done
           echo "NAVIARY_EXE=$cli" >> "$GITHUB_ENV"
@@ -93,8 +96,14 @@ jobs:
           & .\compiler\tests\windows_host.cmd $compiler
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($pass in 1..3) {
+            $dir = (Resolve-Path build/native-qualification).Path
+            $env:NAVIARY_BOOTSTRAP_REPORT = Join-Path $dir "bootstrap-$pass.log"
             & .\compiler\bootstrap\verify.cmd $compiler
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ((Get-FileHash $env:NAVIARY_BOOTSTRAP_REPORT).Hash -ne (Get-FileHash (Join-Path $dir 'bootstrap-1.log')).Hash) {
+              throw "Self-hosted conformance results changed on pass $pass"
+            }
+            Get-Content -Encoding UTF8 $env:NAVIARY_BOOTSTRAP_REPORT | ForEach-Object { "STANDALONE $pass $_" }
           }
 
       - name: 32-bit Windows bootstrap and heap checks
