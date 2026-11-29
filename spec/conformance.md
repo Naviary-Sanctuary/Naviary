@@ -84,6 +84,8 @@ compiler/bootstrap/verify.sh compiler/target/release/naviary
 
 추가 조사에서 `B::id<int>(3)`처럼 클래스 이름을 통해 제네릭 정적 메서드를 호출하는 프로그램을 Rust CLI가 실행하고 자체 컴파일러는 거부하는 사례를 확인했습니다. 같은 프로그램에서 몸체를 정의한 C 내보내기 함수를 호출하는 경우에도 자체 컴파일러의 컴파일 또는 링크가 실패합니다. 또한 인스턴스 메서드 안에서 `this`를 생략한 호출을 자체 컴파일러가 거부하는 사례를 확인했습니다. 포매터, 테스트 실행기, 패키지 작성 도구는 Rust CLI로 제공합니다.
 
+Linux ARM64에서는 같은 커밋의 두 번째 실행에서 두 컴파일러가 모두 138개를 세 회차 통과했습니다. 첫 실행의 다섯 플랫폼과 합쳐 여섯 플랫폼에서 기능 검증 세 회차를 확인했습니다. [해당 러너 기록](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46300842716/attempts/2) · [검산 자료](measurements/native-gc-46300842716-attempt2.zip)
+
 ### 이전 88e32a69 결과
 
 
