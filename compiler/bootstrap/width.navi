@@ -27,4 +27,30 @@ func main() {
     print(flock()[1])
     print(values[0][0] + values[0][1])
     print(2147483647 + 1)
+    const top8: i8 = 127
+    const bottom8: i8 = -128
+    const top16: i16 = 32767
+    const bottom16: i16 = -32768
+    const zero64: i64 = 0
+    let wideValues: i64[][] = [[2147483648, -2147483649]]
+    wideValues[0].append(9223372036854775807)
+    wideValues[0][0] = -9223372036854775808
+    print(top8 + 1)
+    print(bottom8 - 1)
+    print(-bottom8)
+    print(top8 + top16)
+    print(widen(top16))
+    print(bottom16 / -1)
+    print(wideMinimum() - 1)
+    print(wideMaximum() + 1)
+    print(zero64 + 2147483648)
+    print((wideMaximum() as i8) + 1)
+    print((wideMinimum() as i16) - 1)
+    print(wideValues[0][0])
+    print(wideValues[0][1])
+    print(wideValues[0][2])
 }
+
+func wideMinimum() -> i64 {(-9223372036854775808);}
+func wideMaximum() -> i64 {return 9223372036854775807}
+func widen(n: i16) -> i64 {n + 1}

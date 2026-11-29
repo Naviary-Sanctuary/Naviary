@@ -34,13 +34,19 @@ for sample in flock width; do
     cmp "$work/expected" "$work/actual"
 done
 
-for test in type name arity totality mutation range upper lower; do
+for test in type name arity totality mutation range upper lower small_upper small_lower short_upper short_lower wide_upper wide_lower; do
     case "$test" in
         type) source='func main() { let n: int = "bird" }'; diagnostic='expected int, found string' ;;
         name) source='func main() { print(unknown) }'; diagnostic='unknown variable unknown' ;;
         arity) source='func id(n: int) -> int {n} func main() { id() }'; diagnostic='wrong argument count for id' ;;
         totality) source='func missing(n: int) -> int { if n > 0 {return n} } func main() {}'; diagnostic='missing return in missing' ;;
         mutation) source='func main() { const n = 1; n = 2 }'; diagnostic='assignment requires a mutable variable' ;;
+        small_upper) source='func main() { let n: i8 = 128; print(n) }'; diagnostic='integer literal out of range' ;;
+        small_lower) source='func main() { let a: i8[] = [-129]; print(a[0]) }'; diagnostic='integer literal out of range' ;;
+        short_upper) source='func f(n: i16) -> i16 {n} func main() { print(f(32768)) }'; diagnostic='integer literal out of range' ;;
+        short_lower) source='func f() -> i16 {-32769} func main() { print(f()) }'; diagnostic='integer literal out of range' ;;
+        wide_upper) source='func main() { let n: i64 = 9223372036854775808; print(n) }'; diagnostic='integer literal out of range' ;;
+        wide_lower) source='func main() { let n: i64 = -9223372036854775809; print(n) }'; diagnostic='integer literal out of range' ;;
         upper) source='func main() { const n: i32 = 2147483648; print(n) }'; diagnostic='integer literal out of range' ;;
         lower) source='func main() { const n: i32 = -2147483649; print(n) }'; diagnostic='integer literal out of range' ;;
         range) source='func main() { print(9223372036854775808) }'; diagnostic='integer literal out of range' ;;
@@ -65,7 +71,7 @@ for source in 'func main() { print(2147483648) }' 'func value(n: int) -> i32 {n}
     "$work/stage3" < "$work/target.navi" > /dev/null 2>&1 || stage_status=$?
     test "$seed_status" -eq "$stage_status"
 done
-echo "Stages 1, 2 and 3 produced identical C and native binaries. Both native samples matched the seed compiler. Both compilers rejected eight invalid programs."
+echo "Stages 1, 2 and 3 produced identical C and native binaries. Both native samples matched the seed compiler. Both compilers rejected fourteen invalid programs."
 
 mkdir -p "$work/src/nest" "$work/reference-run" "$work/bootstrap-run"
 cat > "$work/src/nest/bird.nv" <<'NAVI'
