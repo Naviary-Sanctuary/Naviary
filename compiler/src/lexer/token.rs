@@ -6,7 +6,13 @@ pub enum TokenKind {
     Let,
     Identifier,
 
+    Keyword,
     Integer,
+    Float,
+    String,
+    Character,
+    Operator,
+    Punctuation,
 
     LeftParenthesis,
     RightParenthesis,

@@ -42,31 +42,157 @@ impl<'source> Lexer<'source> {
     }
 
     pub fn next_token(&mut self) -> Token {
-        self.skip_whitespace();
+        loop {
+            self.skip_whitespace();
+            let start = self.position;
+            let tail = &self.source[start..];
+            if tail.starts_with("//") {
+                self.position += tail.find('\n').unwrap_or(tail.len());
+                continue;
+            }
+            if let Some(comment) = tail.strip_prefix("/*") {
+                if let Some(end) = comment.find("*/") {
+                    self.position += end + 4;
+                    continue;
+                }
+                self.position = self.source.len();
+                return Token::new(TokenKind::Unknown, Span::new(start, self.position));
+            }
+            break;
+        }
 
-        let start = self.position();
-
-        let Some(character) = self.advance() else {
+        let start = self.position;
+        let Some(ch) = self.advance() else {
             return Token::new(TokenKind::EndOfFile, Span::new(start, start));
         };
-
-        let kind = self.char_to_token_kind(character);
-
-        Token::new(kind, Span::new(start, self.position()))
+        let kind = if ch.is_alphabetic() || ch == '_' {
+            while self.peek().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                self.advance();
+            }
+            match &self.source[start..self.position] {
+                "func" => TokenKind::Func,
+                "let" => TokenKind::Let,
+                "class" | "interface" | "override" | "return" | "mut" | "const" | "if" | "else"
+                | "while" | "for" | "in" | "loop" | "break" | "continue" | "match" | "true"
+                | "false" | "nil" | "export" | "import" | "as" | "static" | "abstract"
+                | "private" | "protected" | "public" => TokenKind::Keyword,
+                _ => TokenKind::Identifier,
+            }
+        } else if ch.is_ascii_digit() {
+            if ch == '0' && matches!(self.peek(), Some('x' | 'b' | 'o')) {
+                self.advance();
+                while self
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    self.advance();
+                }
+                TokenKind::Integer
+            } else {
+                while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '_') {
+                    self.advance();
+                }
+                let mut kind = TokenKind::Integer;
+                if self.source[self.position..].starts_with('.')
+                    && self
+                        .source
+                        .as_bytes()
+                        .get(self.position + 1)
+                        .is_some_and(u8::is_ascii_digit)
+                {
+                    kind = TokenKind::Float;
+                    self.advance();
+                    while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '_') {
+                        self.advance();
+                    }
+                }
+                if matches!(self.peek(), Some('e' | 'E')) {
+                    kind = TokenKind::Float;
+                    self.advance();
+                    if matches!(self.peek(), Some('+' | '-')) {
+                        self.advance();
+                    }
+                    while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '_') {
+                        self.advance();
+                    }
+                }
+                kind
+            }
+        } else if ch == '\'' {
+            let scalar = self.advance();
+            if scalar == Some('\\') {
+                self.advance();
+            }
+            if scalar.is_some() && self.peek() == Some('\'') {
+                self.advance();
+                TokenKind::Character
+            } else {
+                TokenKind::Unknown
+            }
+        } else if ch == '"' {
+            if self.string_end() {
+                TokenKind::String
+            } else {
+                TokenKind::Unknown
+            }
+        } else if let Some(op) = [
+            ">>>=", ">>>", "<<=", ">>=", "**=", "...", "..=", "==", "!=", "<=", ">=", "->", "=>",
+            ":=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**", "&&", "||", "<<", ">>",
+            "??", "?.", "..", "::", "|>",
+        ]
+        .iter()
+        .find(|op| self.source[start..].starts_with(**op))
+        {
+            self.position = start + op.len();
+            TokenKind::Operator
+        } else {
+            match ch {
+                '(' => TokenKind::LeftParenthesis,
+                ')' => TokenKind::RightParenthesis,
+                '{' => TokenKind::LeftBrace,
+                '}' => TokenKind::RightBrace,
+                '+' => TokenKind::Plus,
+                '-' => TokenKind::Minus,
+                '=' => TokenKind::Equal,
+                ';' => TokenKind::Semicolon,
+                '[' | ']' | ',' | ':' | '.' => TokenKind::Punctuation,
+                '*' | '/' | '%' | '!' | '<' | '>' | '&' | '|' | '^' | '~' | '?' => {
+                    TokenKind::Operator
+                }
+                _ => TokenKind::Unknown,
+            }
+        };
+        Token::new(kind, Span::new(start, self.position))
     }
 
-    fn char_to_token_kind(&mut self, character: char) -> TokenKind {
-        match character {
-            '(' => TokenKind::LeftParenthesis,
-            ')' => TokenKind::RightParenthesis,
-            '{' => TokenKind::LeftBrace,
-            '}' => TokenKind::RightBrace,
-            '+' => TokenKind::Plus,
-            '-' => TokenKind::Minus,
-            '=' => TokenKind::Equal,
-            ';' => TokenKind::Semicolon,
-            _ => TokenKind::Unknown,
+    // Scan a complete interpolated string. Quoted literals inside an interpolation
+    // belong to the embedded expression and cannot terminate the enclosing string.
+    fn string_end(&mut self) -> bool {
+        let mut depth = 0usize;
+        while let Some(ch) = self.advance() {
+            match ch {
+                '\\' if depth == 0 => {
+                    self.advance();
+                }
+                '"' if depth == 0 => return true,
+                '"' if !self.string_end() => return false,
+                '{' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                '/' if depth > 0 && self.peek() == Some('/') => {
+                    let rest = &self.source[self.position..];
+                    self.position += rest.find('\n').unwrap_or(rest.len());
+                }
+                '/' if depth > 0 && self.peek() == Some('*') => {
+                    let Some(end) = self.source[self.position + 1..].find("*/") else {
+                        self.position = self.source.len();
+                        return false;
+                    };
+                    self.position += end + 3;
+                }
+                _ => {}
+            }
         }
+        false
     }
 }
 

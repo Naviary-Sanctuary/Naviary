@@ -1,0 +1,120 @@
+// Set NAVIARY_BENCH_SECONDS, NAVIARY_BENCH_MIB and NAVIARY_BENCH_TASKS for each run.
+extern func getenv(key: string) -> string
+extern func atoll(text: string) -> i64
+extern func bench_clock() -> i64
+extern func bench_collect()
+extern func bench_gc_stat(metric: i32) -> i64
+extern func bench_managed_bytes() -> i64
+
+class Reading(mut payload: string, mut next: Reading?) {}
+class Service(mut deadline: i64, buckets: i64[]) {}
+class Completed(requests: i64, checksum: i64, slowest: i64) {}
+
+func serve(id: int, nodes: Reading[], count: int, letters: string[], suffix: string, service: Service) -> Completed {
+    let state: i64 = id + 1
+    let requests: i64 = 0
+    let checksum: i64 = 0
+    let slowest: i64 = 0
+    // A spawned task can run before main has enqueued all its peers.
+    while service.deadline == 0 {}
+    while true {
+        const start = bench_clock()
+        if start >= service.deadline { break }
+        let sum: i64 = 0
+        let edge = 0
+        while edge < 64 {
+            state = (state * 1664525 + 1013904223) % 4294967296
+            const n = nodes[(state % count) as int]
+            const neighbor = n.next ?? panic("lost graph edge")
+            sum += neighbor.payload.length()
+            if edge == 0 { n.payload = letters[(state % 26) as int] + suffix }
+            n.next = nodes[((state >> 8) % count) as int]
+            edge += 1
+        }
+        const elapsed = bench_clock() - start
+        if sum != 64 * 4096 { panic("lost live payload") }
+        requests += 1
+        checksum += sum
+        if elapsed > slowest { slowest = elapsed }
+        const us = (elapsed + 999) / 1000
+        const bucket = if us < 65535 { us as int } else { 65535 }
+        service.buckets[bucket] += 1
+    }
+    Completed(requests, checksum, slowest)
+}
+
+func run_service(seconds: i64, mib: i64, actors: int) {
+    const count = (mib * 256) as int
+    const nodes: Reading[] = []
+    const x = "x"
+    const p = "p"
+    let initial = ""
+    let replacement = ""
+    for round in 0..12 {
+        initial = initial + initial + x
+        replacement = replacement + replacement + p
+    }
+    let last: Reading? = nil
+    for i in 0..count {
+        const n = Reading(x + initial, last)
+        nodes.append(n)
+        last = n
+    }
+    nodes[0].next = last
+    const buckets: i64[] = []
+    for us in 0..65536 { buckets.append(0) }
+    const letters = ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z"]
+    const service = Service(0, buckets)
+    bench_collect()
+    if bench_managed_bytes() < mib * 1048576 { panic("requested live payload was not allocated") }
+    const jobs: Task<Completed>[] = []
+    for id in 0..actors { jobs.append(async serve(id, nodes, count, letters, replacement, service)) }
+
+    const minor_cycles: i32 = 0
+    const major_cycles: i32 = 1
+    const mutator_gc_ns: i32 = 2
+    const max_pause_ns: i32 = 3
+    const minor_before = bench_gc_stat(minor_cycles)
+    const major_before = bench_gc_stat(major_cycles)
+    const gc_before = bench_gc_stat(mutator_gc_ns)
+    const start = bench_clock()
+    service.deadline = start + seconds * 1000000000
+    let requests: i64 = 0
+    let checksum: i64 = 0
+    let slowest: i64 = 0
+    for job in jobs {
+        const completed = job.await()
+        requests += completed.requests
+        checksum += completed.checksum
+        if completed.slowest > slowest { slowest = completed.slowest }
+    }
+    const elapsed = bench_clock() - start
+    const gc_ns = bench_gc_stat(mutator_gc_ns) - gc_before
+    const pause = bench_gc_stat(max_pause_ns)
+    const minor = bench_gc_stat(minor_cycles) - minor_before
+    const major = bench_gc_stat(major_cycles) - major_before
+    if requests == 0 || checksum != requests * 64 * 4096 { panic("incorrect service checksum") }
+    let seen: i64 = 0
+    let p99: i64 = -1
+    const rank = requests - requests / 100
+    for us in 0..65536 {
+        seen += buckets[us]
+        if p99 < 0 && seen >= rank {
+            p99 = if us == 65535 { (slowest + 999) / 1000 } else { us as i64 }
+        }
+    }
+    if seen != requests { panic("incomplete latency histogram") }
+    print("seconds={elapsed / 1000000000.0} payload_MiB={mib} tasks={actors} requests={requests} requests_per_sec={requests * 1000000000.0 / elapsed} p99_us_upper={p99} max_request_us={slowest / 1000.0} max_gc_pause_us={pause / 1000.0} mutator_gc_pct={100.0 * gc_ns / elapsed} minor={minor} major={major} checksum={checksum}")
+}
+
+func main() {
+    const seconds = atoll(getenv("NAVIARY_BENCH_SECONDS"))
+    const mib = atoll(getenv("NAVIARY_BENCH_MIB"))
+    const actors = atoll(getenv("NAVIARY_BENCH_TASKS"))
+    if seconds < 1 || seconds > 86400 || mib < 1 || mib > 8192 || actors < 1 || actors > 1024 { panic("invalid workload size") }
+    run_service(seconds, mib, actors as int)
+    bench_collect()
+    const remaining = bench_managed_bytes()
+    if remaining != 0 { panic("retained {remaining} managed bytes after service shutdown") }
+    print("final_managed_bytes={remaining}")
+}

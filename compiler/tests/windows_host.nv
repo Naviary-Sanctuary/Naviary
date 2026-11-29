@@ -1,0 +1,39 @@
+import std.io.{readFile, writeFile};
+
+extern func host_callback(depth: i32) -> i32
+
+class State(mut count: i32, mut started: bool, mut finished: bool) {}
+const state = State(0, false, false)
+
+export extern func bird_add(amount: i32) -> i32 {
+    state.count += amount
+    state.count
+}
+export extern func bird_reenter(depth: i32) -> i32 {
+    if depth == 0 {return 0}
+    host_callback(depth - 1 as i32) + 1 as i32
+}
+
+func save(path: string, contents: string) -> bool {
+    match writeFile(path, contents) { Ok(ok) => ok, Err(reason) => panic(reason) }
+}
+func load(path: string) -> string {
+    match readFile(path) { Ok(text) => text, Err(reason) => panic(reason) }
+}
+export extern func bird_file(path: string, contents: string) -> string {
+    let writer = async save(path, contents)
+    if !writer.await() {panic("write failed")}
+    let reader = async load(path)
+    reader.await()
+}
+
+func read_pipe(path: string) {
+    state.started = true
+    readFile(path)
+    state.finished = true
+}
+export extern func bird_start_pipe(path: string) {
+    let reader = async read_pipe(path)
+    while !state.started {}
+}
+export extern func bird_pipe_finished() -> bool {state.finished}

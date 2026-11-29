@@ -1,13 +1,15 @@
 # Naviary Language Roadmap
 
+The [roadmap verification](verification.md), [GC measurements](performance.md) and [language specification audit](conformance.md) record the current implementation and its limits.
+
 ## Implementation Design
 
 ### Core Decisions
 
-- **Source Code Extension**: `.navi`
+- **Source Code Extensions**: `.navi` and `.nv`
 - **Compiler Language**: rust
 - **Target**: LLVM IR → Native binary
-- **Runtime**: TBD
+- **Runtime**: C11 with POSIX threads
 - **Memory Management**: Stack map-based GC
   - Phase 1: Mark & Sweep
   - Phase 2: Generational
@@ -264,7 +266,8 @@ naviary compile app.navi
 #   app_gc_meta.ll   - Stack maps & type info
 
 # Build with runtime and LLVM
-clang app.ll app_gc_meta.ll -lnaviary_runtime -o app
+naviary runtime .
+clang -O2 app.ll app_gc_meta.ll -L. -lnaviary_runtime -pthread -lm -o app
 
 # Run
 ./app
@@ -347,20 +350,20 @@ Generates:
 
 ### MVP (0.0.1 - 0.1.0)
 
-- ✅ Compiles OOP code correctly
-- ✅ No memory leaks
-- ✅ Type safe
-- ✅ < 100ms GC pause for small programs
+- Compile and run the roadmap's OOP examples.
+- Reclaim all unreachable memory.
+- Enforce static type safety.
+- Keep GC pauses below 100 ms for small programs.
 
 ### Production Ready (0.2.0+)
 
-- ✅ Generational GC working
-- ✅ < 10ms minor GC
-- ✅ Handles 100MB+ heaps
+- Run a generational collector.
+- Keep minor GC pauses below 10 ms.
+- Handle heaps of 100 MB and larger.
 
 ### Enterprise Ready (0.3.0+)
 
-- ✅ Concurrent GC
-- ✅ < 500μs pause times
-- ✅ Scales to GB heaps
-- ✅ Comparable to Go GC performance
+- Run concurrent marking and sweeping.
+- Keep GC pauses below 500 µs.
+- Scale to GB-sized heaps.
+- Achieve performance comparable to the Go GC.

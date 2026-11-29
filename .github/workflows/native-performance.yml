@@ -1,0 +1,121 @@
+name: Native GC performance
+on:
+  workflow_dispatch:
+  push:
+    branches: ['qualification/native-gc-*']
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [macos-15-intel, macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 90
+    env:
+      GOTOOLCHAIN: go1.26.1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Install the tested Rust compiler
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          echo "RUSTUP_TOOLCHAIN=1.95.0" >> "$GITHUB_ENV"
+
+      - name: Install native Windows LLVM-MinGW
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arch, $digest = if ($env:RUNNER_ARCH -eq 'ARM64') {
+            'aarch64', 'c7f56de1d7aca15196c19083a799205390397b8b87a825aec3485e1e4f3c2cdd'
+          } else {
+            'x86_64', '4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412'
+          }
+          $name = "llvm-mingw-20261117-ucrt-$arch"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$name.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne $digest) { throw "LLVM-MinGW checksum mismatch" }
+          Expand-Archive $archive $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP "$name/bin"
+          $bin >> $env:GITHUB_PATH
+          $target = "$arch-pc-windows-gnullvm"
+          rustup target add $target
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "CARGO_BUILD_TARGET=$target" >> $env:GITHUB_ENV
+          "CARGO_TARGET_$($target.ToUpper().Replace('-', '_'))_LINKER=$bin/clang.exe" >> $env:GITHUB_ENV
+          "CLANG=$bin/clang.exe" >> $env:GITHUB_ENV
+          "AR=$bin/llvm-ar.exe" >> $env:GITHUB_ENV
+
+      - name: Build and check the release compiler
+        id: build
+        run: |
+          set -eu
+          dir=build/native-qualification
+          cargo build --release --locked --manifest-path compiler/Cargo.toml --target-dir "$dir"
+          cargo test --release --locked --manifest-path compiler/Cargo.toml --target-dir "$dir"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cli="$dir/$CARGO_BUILD_TARGET/release/naviary.exe"
+            python=python
+          else
+            cli="$dir/release/naviary"
+            python=python3
+          fi
+          "$python" compiler/tests/spec_conformance.py "$cli"
+          echo "NAVIARY_EXE=$cli" >> "$GITHUB_ENV"
+          echo "NAVIARY_PYTHON=$python" >> "$GITHUB_ENV"
+          rustc -vV
+          clang --version
+          go version
+
+      - name: Windows DLL lifecycle and self-hosted bootstrap
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = (Resolve-Path $env:NAVIARY_EXE).Path
+          & .\compiler\tests\windows_host.cmd $compiler
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & .\compiler\bootstrap\verify.cmd $compiler
+          exit $LASTEXITCODE
+
+      - name: Graph mutation and forced collection
+        run: |
+          "$NAVIARY_PYTHON" compiler/benches/graph/compare.py --source "$NAVIARY_EXE" --mib 100 1024 --trials 3 --check-goals
+
+      - name: Full and half-live collection
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          "$NAVIARY_PYTHON" compiler/benches/graph/compare.py --source "$NAVIARY_EXE" --mib 100 1024 --trials 3 --collector --check-goals
+
+      - name: Five-minute task service
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        env:
+          NAVIARY_GC_VERBOSE: 1
+          NAVIARY_GC_THRESHOLD: 1M
+          NAVIARY_BENCH_SECONDS: 300
+          NAVIARY_BENCH_MIB: 100
+          NAVIARY_BENCH_TASKS: 16
+        run: |
+          set -euo pipefail
+          service=build/native-qualification/service
+          if [[ "$RUNNER_OS" == Windows ]]; then service+=.exe; fi
+          "$NAVIARY_EXE" build compiler/benches/graph/soak/main.navi --link compiler/benches/graph/metrics.c -o "$service"
+          "$service" 2>&1 | tee build/native-qualification/service.log
+          "$NAVIARY_PYTHON" - <<'PYTHON'
+          from pathlib import Path
+          import sys
+          lines = Path("build/native-qualification/service.log").read_text().splitlines()
+          service = dict(kv.split("=", 1) for kv in next(s for s in lines if s.startswith("seconds=")).split())
+          final = next(s for s in lines if s.startswith("Naviary GC: ")).removeprefix("Naviary GC: ")
+          gc = dict(kv.split("=", 1) for kv in final.split())
+          if not (float(service["max_gc_pause_us"]) < 500 and float(gc["max_pause_us"]) < 500):
+              sys.exit("Service exceeded the 500 microsecond pause limit")
+          if "final_managed_bytes=0" not in lines or int(gc["live_bytes"]) != 0:
+              sys.exit("Service retained managed memory after shutdown")
+          PYTHON

@@ -1,0 +1,38 @@
+// Keep 16 distinct references in each of 1,024 native frames through a burst of allocations.
+class Reading(id: int) {}
+
+func descend(depth: int) -> int {
+    const a = Reading(depth)
+    const b = Reading(depth + 1)
+    const c = Reading(depth + 2)
+    const d = Reading(depth + 3)
+    const e = Reading(depth + 4)
+    const f = Reading(depth + 5)
+    const g = Reading(depth + 6)
+    const h = Reading(depth + 7)
+    const i = Reading(depth + 8)
+    const j = Reading(depth + 9)
+    const k = Reading(depth + 10)
+    const l = Reading(depth + 11)
+    const m = Reading(depth + 12)
+    const n = Reading(depth + 13)
+    const o = Reading(depth + 14)
+    const p = Reading(depth + 15)
+    const inner = if depth == 0 {
+        let odd = 0
+        for sample in 0..200000 {
+            const reading = Reading(sample)
+            odd += reading.id % 2
+        }
+        odd
+    } else { descend(depth - 1) }
+    const first = a.id + b.id + c.id + d.id + e.id + f.id + g.id + h.id
+    const second = i.id + j.id + k.id + l.id + m.id + n.id + o.id + p.id
+    inner + first + second
+}
+
+func main() {
+    const checksum = descend(1023)
+    if checksum != 8603296 { panic("lost a stack root") }
+    print(checksum)
+}

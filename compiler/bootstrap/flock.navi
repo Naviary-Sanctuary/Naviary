@@ -1,0 +1,18 @@
+// A forward call, recursive call, nested array, short circuit and a checked C ABI call.
+extern func abs(value: i32) -> i32
+const weights: int[][] = [[5, 8], [13, 16]]
+func main() {
+    let count = 0
+    let total = 0
+    while count < weights.length() {
+        total = total + sum(weights[count], 0)
+        count = count + 1
+    }
+    if total == 42 && abs(-2 as i32) == 2 {
+        print("Flock total " + toString(total))
+    } else {panic("wrong total")}
+}
+func sum(items: int[], index: int) -> int {
+    if index == items.length() {return 0}
+    return items[index] + sum(items, index + 1)
+}

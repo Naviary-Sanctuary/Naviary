@@ -1,0 +1,26 @@
+// 262,144 distinct 4 KiB UTF-8 payloads keep at least 1 GiB live.
+class Observation(id: int, label: string, previous: Observation?) {}
+
+func main() {
+    let chunk = "x"
+    for i in 0..12 { chunk += chunk }
+    const birds: Observation[] = []
+    let previous: Observation? = nil
+    for i in 0..262144 {
+        const label = if i % 2 == 0 { chunk + "A" } else { chunk + "B" }
+        const bird = Observation(i, label, previous)
+        birds.append(bird)
+        previous = bird
+    }
+
+    let sum: i64 = 0
+    for bird in birds {
+        if bird.label.length() != 4097 { panic("lost string") }
+        if bird.id > 0 {
+            const parent = bird.previous ?? panic("lost link")
+            if parent.id + 1 != bird.id { panic("incorrect link") }
+        }
+        sum += bird.id
+    }
+    print("{birds.length()} {sum}")
+}

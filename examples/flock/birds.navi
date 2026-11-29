@@ -1,0 +1,24 @@
+export interface Named {
+    func label() -> string
+}
+
+export interface Counted {
+    func count() -> int
+}
+
+export class Bird(name: string) {
+    func label() -> string { this.name }
+}
+
+export class Parrot(name: string, mut sightings: int): Bird(name), Named, Counted {
+    override func label() -> string { "Parrot {super.label()}" }
+    func count() -> int { this.sightings }
+}
+
+export class Flock<T: Named> {
+    let members: T[]
+    func add(bird: T) { this.members.append(bird) }
+    func first() -> T? { this.members.get(0) }
+}
+
+export func describe<T: Named>(bird: T) -> string { bird.label() }

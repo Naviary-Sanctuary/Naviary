@@ -1,0 +1,121 @@
+// The runner supplies the size and mode to each fresh process.
+extern func getenv(key: string) -> string
+extern func atoll(text: string) -> i64
+extern func sched_yield() -> i32
+extern func bench_clock() -> i64
+extern func bench_collect()
+extern func bench_defer()
+extern func bench_request_major()
+extern func bench_gc_stat(metric: i32) -> i64
+extern func bench_managed_bytes() -> i64
+
+class Node(text: string, mut next: Node?, mut index: int) {}
+
+func build_graph(count: int) -> Node?[] {
+    const nodes: Node?[] = []
+    const alphabet = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"]
+    let suffix = ""
+    for round in 0..12 { suffix = suffix + suffix + "a" }
+    let prior: Node? = nil
+    for i in 0..count {
+        prior = Node(alphabet[i % 26] + suffix, prior, 0)
+        nodes.append(prior)
+    }
+    nodes
+}
+
+func main() {
+    const minor_cycles: i32 = 0
+    const major_cycles: i32 = 1
+    const max_pause_ns: i32 = 3
+    const max_mark_start_ns: i32 = 4
+    const max_mark_end_ns: i32 = 5
+    const mib = atoll(getenv("NAVIARY_BENCH_MIB"))
+    const mode = getenv("NAVIARY_BENCH_MODE")
+    if mib < 1 || mib > 8192 { panic("expected 1..8192 MiB") }
+    const live = mode == "collect-live"
+    const half = mode == "collect-half"
+    const forced = mode == "forced"
+    const deferred = mode == "deferred"
+    if !live && !half && !forced && !deferred && mode != "scheduled" { panic("invalid GC mode") }
+    const count = (mib * 256) as int
+    const nodes = build_graph(count)
+    bench_collect()
+    const before = bench_gc_stat(major_cycles)
+    const minor_before = bench_gc_stat(minor_cycles)
+    const base_bytes = bench_managed_bytes()
+
+    if live || half {
+        const step = if half { 2 } else { 1 }
+        if step == 2 {
+            let previous: Node? = nil
+            for index in 0..(count / 2) {
+                const i = index * 2
+                const bird = nodes[i] ?? panic("lost node")
+                bird.next = previous
+                previous = bird
+                nodes[i + 1] = nil
+            }
+        }
+        const start = bench_clock()
+        bench_collect()
+        const elapsed = bench_clock() - start
+        const reclaimed = base_bytes - bench_managed_bytes()
+        if bench_gc_stat(major_cycles) != before + 1 { panic("expected one completed major GC") }
+        let sum: i64 = 0
+        let previous: Node? = nil
+        for index in 0..(count / step) {
+            const bird = nodes[index * step] ?? panic("lost retained node")
+            if bird.next != previous { panic("incorrect retained edge") }
+            sum += bird.text.length()
+            previous = bird
+        }
+        const retained = count / step
+        const retained_bytes = (retained as i64) * 4096
+        if sum != retained_bytes { panic("incorrect retained checksum") }
+        if step == 2 && reclaimed < retained_bytes { panic("discarded payload retained") }
+        const pause = bench_gc_stat(max_pause_ns)
+        const mark_start = bench_gc_stat(max_mark_start_ns)
+        const mark_end = bench_gc_stat(max_mark_end_ns)
+        print("mode={mode} payload_MiB={mib} elapsed_ms={elapsed / 1000000.0} elapsed_ns={elapsed} retained={retained} reclaimed_bytes={reclaimed} checksum={sum} max_pause_us={pause / 1000.0} max_mark_start_us={mark_start / 1000.0} max_mark_end_us={mark_end / 1000.0}")
+        return
+    }
+
+    if deferred { bench_defer() }
+    const operations = count * 4
+    let sum: i64 = 0
+    let latest: Result<Node,string>? = nil
+    const start = bench_clock()
+    if forced { bench_request_major() }
+    for i in 0..operations {
+        const which = (((i as i64) * 8191) % count) as int
+        const other = (i * 31 + i / count + 1) % count
+        const a = nodes[which] ?? panic("lost source")
+        const b = nodes[other] ?? panic("lost destination")
+        a.next = b
+        a.index = i
+        if i % 64 == 0 { latest = Ok(b) }
+        sum += b.text.length()
+    }
+    if forced {
+        while bench_gc_stat(major_cycles) == before { sched_yield() }
+    }
+    const elapsed = bench_clock() - start
+    const major = bench_gc_stat(major_cycles) - before
+    const minor = bench_gc_stat(minor_cycles) - minor_before
+    if deferred && major + minor != 0 { panic("unexpected collection") }
+    if latest == nil || sum != (operations as i64) * 4096 { panic("incorrect graph checksum") }
+    latest = nil
+    bench_collect()
+    const period = if count % 8191 == 0 { count / 8191 } else { count }
+    for i in (operations - period)..operations {
+        const which = (((i as i64) * 8191) % count) as int
+        const other = (i * 31 + i / count + 1) % count
+        const a = nodes[which] ?? panic("lost final node")
+        if a.next != nodes[other] || a.index != i || a.text.length() != 4096 { panic("incorrect final graph") }
+    }
+    const pause = bench_gc_stat(max_pause_ns)
+    const mark_start = bench_gc_stat(max_mark_start_ns)
+    const mark_end = bench_gc_stat(max_mark_end_ns)
+    print("mode={mode} payload_MiB={mib} elapsed_ms={elapsed / 1000000.0} elapsed_ns={elapsed} operations={operations} timed_minor={minor} timed_major={major} checksum={sum} max_pause_us={pause / 1000.0} max_mark_start_us={mark_start / 1000.0} max_mark_end_us={mark_end / 1000.0}")
+}

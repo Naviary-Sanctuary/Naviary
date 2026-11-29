@@ -1,0 +1,102 @@
+#ifndef NAVIARY_RUNTIME_H
+#define NAVIARY_RUNTIME_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum { NA_NIL, NA_INT, NA_FLOAT, NA_BOOL, NA_REF } NaTag;
+typedef struct {
+    int64_t tag;
+    union { int64_t i; double f; struct NaObj *p; } as;
+} NaValue;
+typedef struct { const char *name; size_t nfields; const uint64_t *references; } NaType;
+typedef struct { const NaType *type; const char *name; size_t length; } NaAnnotation;
+NaValue na_has_decorator(NaValue value, NaValue name, const NaAnnotation *annotations, size_t count);
+typedef NaValue (*NaMethod)(NaValue self, const NaValue *args);
+typedef struct NaFrame {
+    struct NaFrame *previous;
+    NaValue *slots;
+    size_t count;
+    const uint64_t *bitmap;
+} NaFrame;
+/* Generated functions own their root slots exclusively while active. Native
+ * embedders can continue using NaFrame for slots that may change in a callee. */
+typedef struct NaLocalFrame {
+    NaFrame frame;
+    struct NaLocalFrame *caller;
+    uint64_t marked_epoch;
+    bool tenured;
+} NaLocalFrame;
+typedef struct {
+    size_t bytes, peak_bytes, objects, minor_cycles, major_cycles, collected;
+    uint64_t max_pause_ns, max_minor_ns, max_major_pause_ns, max_mark_start_ns, max_mark_end_ns, max_heap_wait_ns;
+    uint64_t mutator_gc_ns, worker_gc_ns, max_forced_collect_ns;
+    /* Thread CPU measurements are available with NAVIARY_GC_VERBOSE=1. */
+    uint64_t max_pause_cpu_ns, cpu_at_worst_pause_ns;
+    size_t escalated_minor_cycles;
+} NaStats;
+
+static inline NaValue na_nil(void) { return (NaValue){0}; }
+static inline NaValue na_int(int64_t i) { return (NaValue){NA_INT, {.i = i}}; }
+static inline NaValue na_float(double f) { return (NaValue){NA_FLOAT, {.f = f}}; }
+static inline NaValue na_bool(bool b) { return (NaValue){NA_BOOL, {.i = b}}; }
+
+void na_init(void);
+void na_shutdown(void);
+void na_enter(NaFrame *frame, NaValue *slots, size_t count, const uint64_t *bitmap);
+void na_enter_local(NaLocalFrame *frame, NaValue *slots, size_t count, const uint64_t *bitmap);
+void na_leave(NaFrame *frame);
+void na_safepoint(void);
+void na_collect(bool major);
+void na_gc_threshold(size_t bytes);
+void na_request_major(void);
+NaStats na_stats(void);
+/* Payload capacity of medium-string pages, including slots available for reuse. */
+size_t na_string_pool_capacity(void);
+
+NaValue na_string(const char *bytes, size_t length);
+const char *na_string_cstr(NaValue value);
+NaValue na_string_from_c(const char *text);
+char *na_string_copy_c(NaValue value);
+NaValue na_text(NaValue value);
+NaValue na_print(NaValue value);
+NaValue na_instance(const NaMethod *vtable, size_t nmethods, const NaType *type, const NaValue *values);
+NaValue na_object(const NaMethod *vtable, size_t nmethods, size_t nfields);
+NaMethod na_method(NaValue self, size_t slot);
+NaValue na_spawn(NaValue thunk);
+NaValue na_await(NaValue task);
+NaValue na_closure(const NaMethod *entry, const NaValue *captures, size_t count);
+NaValue na_invoke(NaValue closure, const NaValue *args);
+const NaType *na_class_of(NaValue self);
+NaValue na_type_token(size_t constructor, const NaValue *arguments, size_t count);
+NaValue na_type_inner(NaValue type, size_t constructor);
+size_t na_type_constructor(NaValue token);
+NaValue na_type_argument(NaValue token, size_t index);
+NaValue na_field(NaValue self, size_t index);
+NaValue na_field_length(NaValue self, size_t index);
+NaValue na_set_field(NaValue self, size_t index, NaValue value);
+NaValue na_array_slice(NaValue array, size_t first, size_t last);
+NaValue na_array(const NaValue *items, size_t count);
+NaValue na_append(NaValue array, NaValue value);
+NaValue na_extend(NaValue array, NaValue values);
+NaValue na_spread_arguments(NaValue array, size_t fixed, bool variadic);
+NaValue na_map(void);
+NaValue na_record(size_t shape);
+size_t na_record_id(NaValue value);
+NaValue na_set(void);
+NaValue na_range(NaValue start, NaValue end, bool inclusive);
+NaValue na_length(NaValue value);
+NaValue na_index(NaValue container, NaValue key);
+NaValue na_typed_array_at(NaValue container, NaValue key);
+NaValue na_set_index(NaValue container, NaValue key, NaValue value);
+NaValue na_result(bool ok, NaValue value);
+bool na_is_ok(NaValue value);
+NaValue na_payload(NaValue value);
+NaValue na_unary(const char *op, NaValue value);
+NaValue na_checked_cast(NaValue value, bool matches);
+NaValue na_number_cast(NaValue value, int width);
+NaValue na_shift_width(const char *op, NaValue a, NaValue b, unsigned width);
+NaValue na_binary(const char *op, NaValue left, NaValue right);
+bool na_equal(NaValue left, NaValue right);
+NaValue na_builtin(const char *name, const NaValue *args, size_t argc);
+#endif

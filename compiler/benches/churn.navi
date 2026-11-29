@@ -1,0 +1,12 @@
+class Entry(value: i64) {}
+
+func main() {
+    const keep: Entry[] = []
+    for i in 0..1024 { keep.append(Entry(i)) }
+    for i in 0..2400000 {
+        keep[i % 1024] = Entry(i)
+    }
+    let sum: i64 = 0
+    for item in keep { sum += item.value }
+    print(sum)
+}

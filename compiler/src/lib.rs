@@ -1,2 +1,13 @@
+pub mod ast;
+pub mod driver;
+mod ffi;
+pub mod format;
 pub mod lexer;
+pub mod modules;
+pub mod native;
+pub mod nir;
+mod numeric;
+pub mod package;
+pub mod parser;
 pub mod source;
+pub mod tooling;

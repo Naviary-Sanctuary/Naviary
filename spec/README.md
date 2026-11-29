@@ -40,6 +40,10 @@ let d = 0b1010      // int (binary)
 let e = 0o755       // int (octal)
 ```
 
+Signed integer arithmetic wraps at its result width. An annotated integer literal must fit its destination. Widening integers and converting an integer to a floating-point argument are implicit. A conversion preserves the value computed at the original width. For example, with `x: i8 = 127`, assigning `x + 1` to an `i64` stores `-128`. An `f32` expression rounds to single precision before promotion to `f64`. An explicit `as` conversion selects a narrower numeric width.
+
+An integer range retains the common width of its endpoints. For example, iterating a `Range<i64>` yields `i64` even on a 32-bit target. Its length must fit the target's `int`.
+
 ### Boolean
 
 ```
@@ -59,6 +63,8 @@ let multiline = "
     "
 let escaped = "\"Mr.arthur\" is good man"
 ```
+
+String length and indexing count Unicode scalar values. The standard `trim` operation removes the Unicode 17.0 `White_Space` property from both ends. `toUpper` and `toLower` apply that version's simple, single-scalar case mappings. For example, `İ` maps to `i` in lowercase, and `ß` keeps its value in uppercase. These operations use the same tables on every target. [Unicode character properties](https://www.unicode.org/Public/17.0.0/ucd/PropList.txt) · [Unicode character mappings](https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt)
 
 ### Special Types
 
@@ -94,6 +100,8 @@ let math = scores["Math"]
 scores.set("History", 50)
 let value = scores.get("History")?
 ```
+
+A map index or plain `get(key)` returns `V?`. Checked lookup uses `require(key) -> Result<V,string>`. Direct `get(key)?` uses checked lookup in a Result-returning function. A present key carrying nil succeeds when the map value type is optional.
 
 ### Tuple
 
@@ -185,6 +193,8 @@ const x: string // Compile Error: constants require an initializer.
 @Service
 class UserService {}
 ```
+
+A class decorator is a named metadata annotation. `hasDecorator(instance, "Service")` queries the annotation on the concrete class.
 
 ### Functions
 
@@ -424,6 +434,8 @@ let greeting = person.greet()
 let anonymous = Person::create("Anonymous")
 ```
 
+Constructor arguments of optional type may be omitted and default to nil. An omitted array argument receives a new empty array. The initial value rule for a nonoptional local still applies. Constructor fields require `mut` for writes after construction. A secondary constructor can initialize read-only fields and can explicitly initialize its concrete base with a leading `super(...)`.
+
 #### Inheritance
 
 ```naviary
@@ -469,7 +481,7 @@ for animal in animals {
 #### Abstract Class
 
 ```naviary
-abstract class Shape(x: int, y: int) {
+abstract class Shape(mut x: int, mut y: int) {
     // Abstract methods
     abstract func area() -> float
     abstract func perimeter() -> float
@@ -672,7 +684,15 @@ loop {
 #### Pattern Matching
 
 ```naviary
-// match expression
+// Each match has one statically typed subject.
+let value = 2
+let user = User("admin", 30)
+let array = [1, 2, 3]
+let point = Point(0, 2)
+let character = "z"
+let greeting = "hi"
+let age = 20
+
 let description = match value {
     0 => "zero",
     1..10 => "small",
@@ -681,7 +701,7 @@ let description = match value {
 }
 
 // Struct matching
-match user {
+let role = match user {
     { name: "admin", ... } => "Administrator",
     { age: 0..18, ... } => "Minor",
     { age: 65.., ... } => "Senior",
@@ -693,7 +713,7 @@ if let Ok(value) = tryOperation() {
     print("Success: {value}")
 }
 
-match value {
+let sign = match value {
     x if x > 0 && x % 2 == 0 => "positive even",
     x if x > 0 => "positive odd",
     x if x < 0 => "negative",
@@ -701,50 +721,60 @@ match value {
 }
 
 // Struct and guard
-match user {
+let ageGroup = match user {
     User{age, ..} if age >= 18 => "adult",
     User{age, ..} if age >= 13 => "teenager",
     User{..} => "child"
 }
 
-match value {
-    [first, ...rest] => process(first, rest),  // Array destructuring
-    {x, y, ...} if x > 0 => "positive x",      // Guard and destructuring
+let processed = match array {
+    [first, ...rest] => process(first, rest),
+    [] => "empty"
 }
 
-// Array patterns
-match array {
-    [] => "empty",
-    [single] => "one element: {single}",
-    [first, second] => "two elements: {first}, {second}",
-    [first, ...rest] => "first: {first}, rest: {rest}",
-    [first, ...middle, last] => "first: {first}, last: {last}",
-}
-
-// Character ranges
-match char {
-    'a'..'z' => "lowercase",
-    'A'..'Z' => "uppercase",
-    '0'..'9' => "digit",
+let position = match point {
+    {x, y, ...} if x > 0 => "positive x at {y}",
     _ => "other"
 }
 
-// Alias
-match value {
-    // Bind the entire value during pattern matching
-    Point{x: 0, ..} as point => "y-axis point: {point}",
-    [1, ..] as list => "list starting with 1: {list}",
-    "hello" as s | "hi" as s => "greeting: {s}",
+// Array patterns
+let elements = match array {
+    [] => "empty",
+    [single] => "one element: {single}",
+    [first, second] => "two elements: {first}, {second}",
+    [first, ...middle, last] => "first: {first}, middle: {middle.length()}, last: {last}",
 }
 
-// With ranges
-match age {
+// Character ranges
+let kind = match character {
+    'a'..='z' => "lowercase",
+    'A'..='Z' => "uppercase",
+    '0'..='9' => "digit",
+    _ => "other"
+}
+
+// An alias binds the complete matched value.
+let pointDescription = match point {
+    Point{x: 0, ..} as p => "y-axis point at {p.y}",
+    _ => "other point"
+}
+let listDescription = match array {
+    [1, ..] as list => "list starting with 1, length {list.length()}",
+    _ => "other list"
+}
+let salutation = match greeting {
+    "hello" as s | "hi" as s => "greeting: {s}",
+    _ => "other greeting"
+}
+
+let ageDescription = match age {
     13..20 as teen => "teenager of age {teen}",
     20.. as adult => "adult of age {adult}",
+    _ => "child"
 }
 
-match value {
-    [1 as one, ...] if value == 1 => "one"
+let startsWithOne = match array {
+    [1 as one, ...] if one == 1 => "one",
     _ => "other"
 }
 ```
@@ -801,6 +831,8 @@ let x = match divide(10, 2) {
 }
 ```
 
+The failure variant accepts both spellings, `Error` and `Err`.
+
 ### Panic
 
 ```naviary
@@ -856,7 +888,7 @@ func transaction() {
 
 All functions in Naviary are declared synchronous. Concurrency is a call-site choice.  
 The language introduces a single keyword `async` (call-site only) and a standard library type `Task<T>`.  
-**No implicit awaits** are allowed — blocking occurs only when the developer explicitly calls `await()` on a `Task`.
+The receiver and arguments are evaluated in source order when the task is started. A task result requires an explicit `await()`. Calling it suspends the caller until the result is available. Multiple callers can await the same result. Tasks share an application thread and yield at safepoints. While a standard file operation waits, other runnable tasks can proceed. A synchronous foreign C call occupies the application thread for its duration. Await a task before program exit when its completion matters.
 
 ```naviary
 let t = async fetch(3) // act like goroutine
@@ -931,6 +963,8 @@ getData()
     |> display
 ```
 
+An immediately following arithmetic operation on a bare pipeline target applies to the result, so `1 |> double + 2` means `(1 |> double) + 2`. For an ordinary function with arguments, the pipeline inserts the input first. A curried one-argument function may instead return the next callable, which is applied to the input in the curried form.
+
 #### Pipeline Operator Rules
 
 ```naviary
@@ -972,6 +1006,7 @@ let result = 5           // int
 // src/utils/strings.nv → utils.strings module
 // src/models/user.nv → models.user module
 
+// Both .nv and .navi source files are accepted.
 // No package declaration - file location determines module
 ```
 
@@ -1012,9 +1047,10 @@ import models.user;
 import math.{add, Vector, PI};
 import utils.strings.{toUpper, toLower};
 
-// Import all exports
+// Use all exports through the imported namespace
 import math;
 import utils.strings;
+// Use import math.* to introduce each exported name into the current scope.
 
 // Alias
 import math.Vector as Vec;

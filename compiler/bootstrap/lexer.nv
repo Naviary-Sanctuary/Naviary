@@ -1,0 +1,72 @@
+import std.io.readFile;
+extern func getchar() -> i32
+
+const glyphs: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\{|\}~"
+export const tokens: string[] = []
+
+export func lex(path: string) {
+    let source = ""
+    if path != "" {
+        source = match readFile(path) {Ok(text) => text, Err(reason) => panic(path + ": " + reason)}
+    }
+    const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
+    let i = 0
+    let word = ""
+    let quoted = false
+    let escaped = false
+    let comment = false
+    let name = false
+    while true {
+        let ch = ""
+        if path == "" {
+            const c = getchar()
+            if c >= 32 && c < 127 {ch = glyphs.at(c as int - 32)}
+            else if c == 9 {ch = "\t"}
+            else if c == 10 {ch = "\n"}
+            else if c == 13 {ch = "\r"}
+            else if c >= 0 {panic("bootstrap sources must be ASCII")}
+        } else if i < source.length() {
+            ch = source.at(i)
+            i = i + 1
+            if !glyphs.contains(ch) && ch != "\t" && ch != "\n" && ch != "\r" {panic("bootstrap sources must be ASCII")}
+        }
+        if quoted {
+            if ch == "" || !glyphs.contains(ch) {panic("invalid string literal in bootstrap input")}
+            if escaped {
+                if !"\"\\nrt0\{\}".contains(ch) {panic("invalid string escape")}
+                if ch != "\{" && ch != "\}" {word = word + "\\"}
+                word = word + ch
+                escaped = false
+            } else if ch == "\\" {escaped = true}
+            else if ch == "\{" {panic("bootstrap strings require escaped braces")}
+            else {
+                word = word + ch
+                if ch == "\"" {tokens.append(word); word = ""; quoted = false}
+            }
+            continue
+        }
+        if comment {
+            if ch == "" {break}
+            if ch == "\n" {comment = false}
+            continue
+        }
+        if word != "" {
+            if ch != "" && name && letters.contains(ch) {word = word + ch; continue}
+            if word == "/" && ch == "/" {word = ""; comment = true; continue}
+            if (word == "-" || word == "=") && ch == ">" || word == "&" && ch == "&" || word == "|" && ch == "|" || (word == "!" || word == "=" || word == "<" || word == ">") && ch == "=" {
+                tokens.append(word + ch)
+                word = ""
+                continue
+            }
+            tokens.append(word)
+            word = ""
+        }
+        if ch == "" {break}
+        if ch != " " && ch != "\t" && ch != "\r" && ch != "\n" {
+            word = ch
+            name = letters.contains(ch)
+            quoted = ch == "\""
+        }
+    }
+    tokens.append("$end")
+}

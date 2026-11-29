@@ -1,6 +1,8 @@
 # compiler
 compiler/target
 examples/*.ll
+.naviary-write.lock
+**/.naviary/packages.lock
 
 # runtime
 runtime/*.o

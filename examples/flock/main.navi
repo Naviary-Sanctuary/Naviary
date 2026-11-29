@@ -1,0 +1,42 @@
+import birds.{Parrot, Flock, Named, Counted, describe};
+import std.collections.{Map, Set};
+import std.math.max;
+
+func countOf(bird: Counted) -> int { bird.count() }
+
+func survey(n: int) -> Result<(count: int, category: string), string> {
+    if n < 0 { return Error("negative count") }
+    const category = match n {
+        0 => "none",
+        1..5 => "small",
+        count if count < 20 => "medium",
+        _ => "large"
+    }
+    Ok((count: n, category: category))
+}
+
+func report(n: int) -> Result<string, string> {
+    const entry = survey(n)?
+    Ok("{entry.category} flock ({entry.count})")
+}
+
+func main() {
+    const rio = Parrot(sightings: 3, name: "Rio")
+    const flock = Flock<Named>()
+    flock.add(rio)
+    print(describe(flock.first() ?? rio))
+
+    const counts = Map<string, int>()
+    counts.set("Rio", countOf(rio))
+    const sites = Set<string>()
+    sites.add("North")
+    sites.add("North")
+    let total = counts.get("Rio") ?? 0
+    for n in [1, 2] { total += n }
+    while total < 8 { total += 1 }
+    const result = report(max(total, sites.length()))
+    match result {
+        Ok(message) => print(message),
+        Error(message) => print(message)
+    }
+}

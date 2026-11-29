@@ -1,0 +1,791 @@
+// Compile the entry on stdin and its file modules to C11 on stdout.
+import lexer.{lex, tokens};
+extern func access(path: string, mode: i32) -> i32
+
+const files: string[][] = []
+// Scope and export rows hold the lookup key, target, kind, owner and local spelling.
+const scope: string[][] = []
+const exports: string[][] = []
+const positions: int[] = []
+const owners: string[] = []
+const current: string[] = [""]
+
+const cursor: int[] = [0]
+const locals: string[][] = []
+const active: int[] = [0]
+const globals: string[][] = []
+const functions: string[][] = []
+const nextSlot: int[] = [0]
+const loops: int[] = [0]
+const code: string[] = []
+const lines: int[] = [0]
+
+func peek() -> string { return tokens[cursor[0]] }
+func consume() -> string {
+    const t = peek()
+    if t == "$end" { panic("unexpected end of input") }
+    cursor[0] = cursor[0] + 1
+    return t
+}
+func take(w: string) -> bool {
+    if peek() != w { return false }
+    consume()
+    return true
+}
+func need(w: string) {
+    if !take(w) { panic("expected " + w + ", found " + peek()) }
+}
+func identifier() -> string {
+    const n = consume()
+    if !"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".contains(n.at(0)) { panic("expected name, found " + n) }
+    return n
+}
+func readType() -> string {
+    let t = identifier()
+    if t == "Result" {
+        need("<")
+        const ok = readType()
+        need(",")
+        const error = readType()
+        need(">")
+        t = "Result<" + ok + "," + error + ">"
+    } else if t != "int" && t != "i32" && t != "bool" && t != "string" && t != "void" { panic("unknown type " + t) }
+    while take("[") {
+        if t == "void" { panic("void array element") }
+        need("]")
+        t = t + "[]"
+    }
+    return t
+}
+func header() -> string[] {
+    const external = take("extern")
+    need("func")
+    const n = identifier()
+    let sig: string[] = [n, "void", "native"]
+    if external { sig[2] = "extern" }
+    need("(")
+    if !take(")") {
+        let done = false
+        while !done {
+            const param = identifier()
+            need(":")
+            const ty = readType()
+            if ty == "void" { panic("void parameter") }
+            sig.append(param)
+            sig.append(ty)
+            done = take(")")
+            if !done { need(",") }
+        }
+    }
+    if take("->") { sig[1] = readType() }
+    return sig
+}
+func find(table: string[][], limit: int, name: string) -> string[] {
+    let i = limit
+    while i > 0 {
+        i = i - 1
+        if table[i][0] == name {return table[i]}
+    }
+    let empty: string[] = []
+    return empty
+}
+func cSignature(sig: string[]) -> string {
+    let params = ""
+    let i = 3
+    while i < sig.length() {
+        if i > 3 { params = params + "," }
+        params = params + "NaValue p_" + sig[i]
+        i = i + 2
+    }
+    if params == "" {params = "void"}
+    return "static __attribute__((unused)) NaValue f_" + sig[0] + "(" + params + ")"
+}
+func skipInitializer() {
+    if take("[") {
+        if !take("]") {
+            skipInitializer()
+            while take(",") {skipInitializer()}
+            need("]")
+        }
+    } else {
+        const negative = take("-")
+        const t = consume()
+        if !"0123456789".contains(t.at(0)) && (negative || t != "true" && t != "false" && t.at(0) != "\"") {
+            panic("global initializer requires literal values")
+        }
+    }
+}
+func imports(prefix: string[], paths: string[][], visibility: string, grouped: bool) {
+    let path: string[] = []
+    let i = 0
+    while i < prefix.length() {
+        path.append(prefix[i])
+        i = i + 1
+    }
+    while true {
+        if take("\{") {
+            if peek() == "\}" {panic("expected import name")}
+            imports(path, paths, visibility, true)
+            while take(",") && peek() != "\}" {imports(path, paths, visibility, true)}
+            need("\}")
+            return
+        }
+        if take("*") {path.append("*"); break}
+        path.append(identifier())
+        if !take(".") {break}
+    }
+    let alias = ""
+    if take("as") {alias = identifier()}
+    let mode = visibility
+    if grouped && mode == "public" && path.length() == 1 && alias == "" && path[0] != "*" {mode = "local"}
+    let request: string[] = [mode,alias]
+    i = 0
+    while i < path.length() {request.append(path[i]); i = i + 1}
+    paths.append(request)
+}
+func declare(path: string) -> string {
+    const cached = find(files, files.length(), path)
+    if cached.length() > 0 {
+        if cached[2] == "loading" {panic("cyclic imports: " + path)}
+        return cached[1]
+    }
+    const module = "m" + toString(files.length())
+    let file: string[] = [path, module, "loading"]
+    files.append(file)
+    cursor[0] = tokens.length()
+    lex(path)
+    let requests: string[][] = []
+    while peek() != "$end" {
+        const published = take("export")
+        if !published && take("import") {imports([], requests, "private", false)}
+        else if published && peek() != "func" && peek() != "extern" && peek() != "const" {
+            imports([], requests, "public", false)
+        } else {
+            positions.append(cursor[0])
+            owners.append(module)
+            let name = ""
+            let symbol = ""
+            if take("const") {
+                name = identifier()
+                symbol = module + "_" + name
+                need(":")
+                const ty = readType()
+                let binding: string[] = [symbol, ty, "g[" + toString(globals.length()) + "]", "const"]
+                globals.append(binding)
+                need("=")
+                skipInitializer()
+            } else {
+                const sig = header()
+                name = sig[0]
+                symbol = module + "_" + name
+                if path == "" && name == "main" {symbol = "main"}
+                sig[0] = symbol
+                functions.append(sig)
+                print(cSignature(sig) + ";")
+                if sig[2] == "native" {
+                    need("\{")
+                    let depth = 1
+                    while depth > 0 {
+                        const t = consume()
+                        if t == "\{" {depth = depth + 1}
+                        if t == "\}" {depth = depth - 1}
+                    }
+                }
+            }
+            if find(scope, scope.length(), module + "." + name).length() > 0 {panic("duplicate declaration " + name)}
+            let entry: string[] = [module + "." + name, symbol, "item", module, name]
+            scope.append(entry)
+            if published {exports.append(entry)}
+        }
+        take(";")
+    }
+    const passes = ["private", "public", "local"]
+    let phase = 0
+    while phase < passes.length() {
+        let i = 0
+        while i < requests.length() {
+            const request = requests[i]
+            i = i + 1
+            const published = request[0] != "private"
+            if request[0] != passes[phase] {continue}
+            let end = request.length()
+            const wildcard = request[end - 1] == "*"
+            if wildcard {end = end - 1}
+            if end == 2 {panic("wildcard import needs a module path")}
+            const last = request[end - 1]
+            let symbol: string[] = []
+            let consumed = 2
+            let full = ""
+            let stemName = ""
+            let filename = ""
+            let j = 2
+            while j < end {
+                if full != "" {full = full + "."; stemName = stemName + "/"}
+                full = full + request[j]
+                stemName = stemName + request[j]
+                if published && end == 3 {symbol = find(scope, scope.length(), module + "." + full)}
+                if request[0] == "local" && symbol.length() == 0 {panic("cannot export unknown declaration " + full)}
+                if symbol.length() > 0 {consumed = j + 1}
+                else if request[2] != "std" {
+                    const longName = stemName + ".navi"
+                    const shortName = stemName + ".nv"
+                    const hasLong = access(longName, 0 as i32) == 0
+                    const hasShort = access(shortName, 0 as i32) == 0
+                    if hasLong && hasShort {panic("ambiguous module: " + stemName)}
+                    if hasLong || hasShort {
+                        if hasLong {filename = longName} else {filename = shortName}
+                        consumed = j + 1
+                    }
+                }
+                j = j + 1
+            }
+            if symbol.length() == 0 {
+                if request[2] == "std" {
+                    symbol = ["", "std", "module"]
+                    consumed = 3
+                } else {
+                    if filename == "" {panic("cannot find module " + full)}
+                    symbol = ["", declare(filename), "module"]
+                }
+                while consumed < end {
+                    if symbol[2] != "module" {panic(full + " is not a module")}
+                    symbol = find(exports, exports.length(), symbol[1] + "." + request[consumed])
+                    if symbol.length() == 0 {panic("module does not export " + request[consumed])}
+                    consumed = consumed + 1
+                }
+            }
+            let bindings: string[][] = []
+            let count = 0
+            if wildcard {
+                if request[1] != "" || symbol[2] != "module" {panic("invalid wildcard import")}
+                let k = 0
+                while k < exports.length() {
+                    const item = exports[k]
+                    if item[3] == symbol[1] {bindings.append([item[4], item[1], item[2]])}
+                    k = k + 1
+                }
+                count = bindings.length()
+            } else {
+                let alias = request[1]
+                if alias == "" {alias = last}
+                bindings.append([alias, symbol[1], symbol[2]])
+                count = 1
+                if request[1] == "" && full != last {bindings.append([full, symbol[1], symbol[2]])}
+            }
+            j = 0
+            while j < bindings.length() {
+                const b = bindings[j]
+                const key = module + "." + b[0]
+                const old = find(scope, scope.length(), key)
+                if old.length() > 0 && (old[1] != b[1] || old[2] != b[2]) {panic("conflicting declarations or imports for " + b[0])}
+                let entry: string[] = [key, b[1], b[2], module, b[0]]
+                if old.length() == 0 {scope.append(entry)}
+                if published && j < count && find(exports, exports.length(), key).length() == 0 {exports.append(entry)}
+                j = j + 1
+            }
+        }
+        phase = phase + 1
+    }
+    file[2] = "ready"
+    return module
+}
+func compatible(expected: string, actual: string) {
+    if expected == actual || actual == "$never" {return}
+    if expected.length() > 2 && expected.at(expected.length()-1) == "]" && actual.at(0) == "[" {
+        if actual == "[]" {return}
+        compatible(element(expected),element(actual))
+        return
+    }
+    if expected == "int" && actual == "i32" {return}
+    panic("expected " + expected + ", found " + actual)
+}
+func element(t: string) -> string {
+    const n = t.length()
+    if n <= 2 || t.at(n-1) != "]" {panic("expected a typed array, found " + t)}
+    let out = ""
+    let i = 0
+    while i < n-2 {
+        out = out + t.at(i)
+        i = i + 1
+    }
+    return out
+}
+func temporary(code: string, ty: string) -> string[] {
+    const slot = "r[" + toString(nextSlot[0]) + "]"
+    nextSlot[0] = nextSlot[0] + 1
+    writeInstruction(slot + "=" + code + ";")
+    let value: string[] = [ty,slot,"","",""]
+    return value
+}
+func precedence(op: string) -> int {
+    if op == "=" {return 1}
+    if op == "||" {return 2}
+    if op == "&&" {return 3}
+    if op == "==" || op == "!=" {return 4}
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {return 5}
+    if op == "+" || op == "-" {return 6}
+    if op == "*" || op == "/" || op == "%" {return 7}
+    return 0
+}
+func call(name: string, spelling: string) -> string[] {
+    let args: string[][] = []
+    if !take(")") {
+        let done = false
+        while !done {
+            args.append(expression(1, false))
+            done = take(")")
+            if !done {need(",")}
+        }
+    }
+    if name == "print" || name == "panic" || name == "toString" {
+        if args.length() != 1 || args[0][0] == "void" {panic("invalid builtin arguments")}
+        if name == "print" {return temporary("na_print("+args[0][1]+")","void")}
+        if name == "toString" {return temporary("na_text("+args[0][1]+")","string")}
+        compatible("string",args[0][0])
+        return temporary("na_builtin(\"panic\",(NaValue[])\{"+args[0][1]+"\},1)","$never")
+    }
+    if name == "std.io.readFile" || name == "std.io.writeFile" {
+        let count = 1
+        let ty = "Result<string,string>"
+        if name == "std.io.writeFile" {count = 2; ty = "Result<bool,string>"}
+        if args.length() != count {panic("wrong argument count for " + spelling)}
+        let values = ""
+        let i = 0
+        while i < count {
+            compatible("string", args[i][0])
+            if i > 0 {values = values + ","}
+            values = values + args[i][1]
+            i = i + 1
+        }
+        return temporary("na_builtin(\"" + name + "\",(NaValue[])\{" + values + "\}," + toString(count) + ")", ty)
+    }
+    const sig = find(functions, functions.length(), name)
+    if sig.length() == 0 {panic("unknown function " + spelling)}
+    if args.length()*2+3 != sig.length() {panic("wrong argument count for " + spelling)}
+    let code = "f_" + name + "("
+    let i = 0
+    while i < args.length() {
+        compatible(sig[i*2+4],args[i][0])
+        if i > 0 {code = code + ","}
+        code = code + args[i][1]
+        i = i + 1
+    }
+    return temporary(code + ")", sig[1])
+}
+func atom(discard: bool) -> string[] {
+    const t = consume()
+    if t == "match" {
+        const subject = expression(1, false)
+        const ty = subject[0]
+        if ty.length() < 10 || ty.at(0) != "R" || ty.at(ty.length()-1) != ">" {panic("expected Result in match")}
+        let okType = ""
+        let errType = ""
+        let depth = 0
+        let split = false
+        let i = 7
+        while i < ty.length()-1 {
+            const ch = ty.at(i)
+            if ch == "," && depth == 0 {split = true}
+            else if split {errType = errType + ch}
+            else {okType = okType + ch}
+            if ch == "<" {depth = depth + 1}
+            if ch == ">" {depth = depth - 1}
+            i = i + 1
+        }
+        const result = temporary("na_nil()", "$never")
+        need("\{")
+        let ok = false
+        let err = false
+        while !take("\}") {
+            const tag = identifier()
+            if ok && err {panic("unreachable Result match arm")}
+            if ok || err {writeInstruction("else ")}
+            const start = active[0]
+            if tag == "_" {ok = true; err = true; writeInstruction("\{")}
+            else {
+                const success = tag == "Ok"
+                if !success && tag != "Err" && tag != "Error" {panic("unknown Result variant " + tag)}
+                if success && ok || !success && err {panic("duplicate Result match arm")}
+                let condition = "na_is_ok(" + subject[1] + ")"
+                let payloadType = okType
+                if success {ok = true}
+                else {err = true; payloadType = errType; condition = "!" + condition}
+                writeInstruction("if(" + condition + ")\{")
+                need("(")
+                const name = identifier()
+                need(")")
+                if name != "_" {
+                    const payload = temporary("na_payload("+subject[1]+")",payloadType)
+                    bind(name,payloadType,payload[1],"const",start)
+                }
+            }
+            need("=>")
+            const arm = expression(1, false)
+            if result[0] == "$never" || result[0] == "i32" && arm[0] == "int" {result[0] = arm[0]}
+            if discard && result[0] != arm[0] && arm[0] != "$never" && (result[0] != "int" || arm[0] != "i32") {result[0] = "$discard"}
+            else {compatible(result[0], arm[0])}
+            writeInstruction(result[1] + "=" + arm[1] + ";\}")
+            active[0] = start
+            take(",")
+        }
+        if !ok || !err {panic("non-exhaustive Result match")}
+        return result
+    }
+    if t == "(" {
+        const v = expression(1, discard)
+        need(")")
+        return v
+    }
+    if t == "[" {
+        let itemType = ""
+        const value = temporary("na_array(NULL,0)", "[]")
+        if !take("]") {
+            let done = false
+            while !done {
+                const v = expression(1, false)
+                if itemType == "" {itemType = v[0]}
+                compatible(itemType,v[0])
+                writeInstruction("na_append(" + value[1] + "," + v[1] + ");")
+                done = take("]")
+                if !done {need(",")}
+            }
+        }
+        value[0] = itemType + "[]"
+        return value
+    }
+    if t == "!" || t == "-" {
+        const v = expression(8, false)
+        if t == "!" {compatible("bool",v[0])} else {compatible("int",v[0])}
+        return temporary("na_unary(\"" + t + "\"," + v[1] + ")",v[0])
+    }
+    if t == "true" || t == "false" {return temporary("na_bool("+t+")","bool")}
+    if t.at(0) == "\"" {return temporary("na_string("+t+",sizeof("+t+")-1)","string")}
+    if "0123456789".contains(t.at(0)) {
+        let i = 0
+        let digits = ""
+        while i < t.length() {
+            const digit = t.at(i)
+            if !"0123456789".contains(digit) {panic("invalid decimal integer")}
+            if digits != "" || digit != "0" {digits = digits + digit}
+            i = i+1
+        }
+        if digits == "" {digits = "0"}
+        if digits.length() > 19 || digits.length() == 19 && digits > "9223372036854775807" {panic("integer literal out of range")}
+        return temporary("na_int(INT64_C("+digits+"))","int")
+    }
+    let binding = find(locals, active[0], t)
+    if binding.length() == 0 {
+        let name = t
+        let symbol = find(scope, scope.length(), current[0] + "." + name)
+        let end = cursor[0]
+        while take(".") {
+            name = name + "." + identifier()
+            const candidate = find(scope, scope.length(), current[0] + "." + name)
+            if candidate.length() > 0 {symbol = candidate; end = cursor[0]}
+        }
+        cursor[0] = end
+        if symbol.length() > 0 {
+            while symbol[2] == "module" {
+                if !take(".") {panic("module used as a value")}
+                const member = identifier()
+                symbol = find(exports, exports.length(), symbol[1] + "." + member)
+                if symbol.length() == 0 {panic("module does not export " + member)}
+            }
+            if take("(") {return call(symbol[1], t)}
+            binding = find(globals, globals.length(), symbol[1])
+        } else if take("(") {
+            if t != "print" && t != "toString" && t != "panic" {panic("unknown function " + t)}
+            return call(t, t)
+        }
+    } else if peek() == "(" {panic("binding is not callable: " + t)}
+    if binding.length() == 0 {panic("unknown variable " + t)}
+    const value = temporary(binding[2],binding[1])
+    value[2] = binding[3]
+    value[3] = binding[2]
+    return value
+}
+
+func expression(minimum: int, discard: bool) -> string[] {
+    let left = atom(discard)
+    let more = true
+    while more {
+        if left[0] == "$discard" && (peek() == "[" || peek() == "." || peek() == "as" || precedence(peek()) >= minimum) {panic("incompatible Result match arms")}
+        if take("[") {
+            const index = expression(1, false)
+            compatible("int",index[0])
+            need("]")
+            const container = left[1]
+            left = temporary("na_index(" + container + "," + index[1] + ")",element(left[0]))
+            left[2] = "index"
+            left[3] = container
+            left[4] = index[1]
+        } else if take(".") {
+            const method = identifier()
+            need("(")
+            if method == "length" {
+                need(")")
+                if left[0] != "string" {element(left[0])}
+                left = temporary("na_length("+left[1]+")","int")
+            } else {
+                const arg = expression(1, false)
+                need(")")
+                if method == "append" {
+                    compatible(element(left[0]),arg[0])
+                    left = temporary("na_append("+left[1]+","+arg[1]+")","void")
+                } else if method == "at" {
+                    compatible("string",left[0])
+                    compatible("int",arg[0])
+                    left = temporary("na_index("+left[1]+","+arg[1]+")","string")
+                } else if method == "contains" {
+                    compatible("string",left[0])
+                    compatible("string",arg[0])
+                    left = temporary("na_builtin(\"string.contains\",(NaValue[])\{"+left[1]+","+arg[1]+"\},2)","bool")
+                } else {panic("unknown method " + method)}
+            }
+        } else if take("as") {
+            const dest = readType()
+            compatible("int",dest)
+            compatible("int",left[0])
+            if dest == "i32" {left = temporary("na_number_cast("+left[1]+",32)",dest)}
+            else {left[0]=dest}
+        } else if precedence(peek()) >= minimum {
+            const op = consume()
+            if op == "=" {
+                const right = expression(1, false)
+                compatible(left[0],right[0])
+                if left[2] == "let" {writeInstruction(left[3]+"="+right[1]+";")}
+                else if left[2] == "index" {writeInstruction("na_set_index("+left[3]+","+left[4]+","+right[1]+");")}
+                else {panic("assignment requires a mutable variable or array index")}
+                left = right
+            } else if op == "&&" || op == "||" {
+                compatible("bool",left[0])
+                const result = temporary(left[1],"bool")
+                if op == "&&" {writeInstruction("if("+result[1]+".as.i)\{")}
+                else {writeInstruction("if(!"+result[1]+".as.i)\{")}
+                const right = expression(precedence(op)+1, false)
+                compatible("bool",right[0])
+                writeInstruction(result[1]+"="+right[1]+";\}")
+                left = result
+            } else {
+                const right = expression(precedence(op)+1, false)
+                let ty = left[0]
+                if ty == "i32" && right[0] == "int" {ty = "int"}
+                compatible(ty,right[0])
+                if ty == "void" {panic("void operand")}
+                if op == "==" || op == "!=" {ty = "bool"}
+                else if op == "<" || op == "<=" || op == ">" || op == ">=" {
+                    if ty != "string" {compatible("int",ty)}
+                    ty = "bool"
+                } else if op != "+" || ty != "string" {compatible("int",ty)}
+                let code = "na_binary(\""+op+"\","+left[1]+","+right[1]+")"
+                if ty == "i32" {code = "na_number_cast("+code+",32)"}
+                left = temporary(code,ty)
+            }
+        } else {more = false}
+    }
+    return left
+}
+
+func bind(name: string, ty: string, storage: string, mutability: string, start: int) {
+    let i = start
+    while i < active[0] {
+        if locals[i][0] == name {panic("duplicate local " + name)}
+        i = i+1
+    }
+    let symbol: string[] = [name,ty,storage,mutability]
+    if active[0] < locals.length() {locals[active[0]] = symbol}
+    else {locals.append(symbol)}
+    active[0] = active[0]+1
+}
+func emitReturn(slot: string) {
+    writeInstruction("na_leave(&frame);return "+slot+";")
+}
+func conditional(resultType: string) -> bool {
+    const condition = expression(1, false)
+    compatible("bool",condition[0])
+    writeInstruction("if("+condition[1]+".as.i)")
+    const thenExits = block(resultType,false)
+    if !take("else") {return false}
+    writeInstruction("else \{")
+    let elseExits = false
+    if take("if") {elseExits = conditional(resultType)}
+    else {elseExits = block(resultType,false)}
+    writeInstruction("\}")
+    return thenExits && elseExits
+}
+func block(resultType: string, tail: bool) -> bool {
+    need("\{")
+    writeInstruction("\{")
+    const start = active[0]
+    let exits = false
+    while !take("\}") {
+        if peek() == "let" || peek() == "const" {
+            const mode = consume()
+            const name = identifier()
+            let ty = ""
+            if take(":") {ty = readType()}
+            need("=")
+            const init = expression(1, false)
+            if ty == "" {ty = init[0]}
+            compatible(ty,init[0])
+            if ty == "[]" || ty == "void" {panic("binding requires a concrete type")}
+            const storage = temporary(init[1],ty)
+            bind(name,ty,storage[1],mode,start)
+        } else if take("return") {
+            if peek() == ";" || peek() == "\}" {
+                compatible("void",resultType)
+                emitReturn("na_nil()")
+            } else {
+                const v = expression(1, false)
+                compatible(resultType,v[0])
+                emitReturn(v[1])
+            }
+            exits = true
+        } else if take("if") {
+            const branch = conditional(resultType)
+            if branch {exits = true}
+        } else if take("while") {
+            writeInstruction("for(;;)\{na_safepoint();")
+            const condition = expression(1, false)
+            compatible("bool",condition[0])
+            writeInstruction("if(!"+condition[1]+".as.i)break;")
+            loops[0] = loops[0]+1
+            block(resultType,false)
+            loops[0] = loops[0]-1
+            writeInstruction("\}")
+        } else if peek() == "break" || peek() == "continue" {
+            if loops[0] == 0 {panic("loop control outside loop")}
+            writeInstruction(consume()+";")
+        } else {
+            const v = expression(1, true)
+            if tail && peek() == "\}" && resultType != "void" {
+                compatible(resultType,v[0])
+                emitReturn(v[1])
+                exits = true
+            }
+        }
+        take(";")
+    }
+    active[0] = start
+    writeInstruction("\}")
+    return exits
+}
+func writeInstruction(line: string) {
+    if lines[0] == code.length() {code.append(line)}
+    else {code[lines[0]] = line}
+    lines[0] = lines[0] + 1
+}
+func flushFrame() {
+    let count = nextSlot[0]
+    if count == 0 {count = 1}
+    print("NaValue r["+toString(count)+"]=\{0\};NaFrame frame;na_enter(&frame,r,"+toString(count)+",NULL);")
+    let i = 0
+    while i < lines[0] {
+        print(code[i])
+        i = i + 1
+    }
+    nextSlot[0] = 0
+    lines[0] = 0
+}
+func abiType(t: string) -> string {
+    if t == "int" {return "intptr_t"}
+    if t == "i32" {return "int32_t"}
+    if t == "string" {return "const char *"}
+    if t == "void" || t == "bool" {return t}
+    panic("unsupported C ABI type " + t)
+    return ""
+}
+func foreign(sig: string[], spelling: string) {
+    let args = ""
+    let params = ""
+    let i = 3
+    while i < sig.length() {
+        if i > 3 {args = args + ","; params = params + ","}
+        const name = "p_"+sig[i]
+        params = params + abiType(sig[i+1])
+        if sig[i+1] == "string" {args = args+"na_string_cstr("+name+")"}
+        else {args=args+name+".as.i"}
+        i=i+2
+    }
+    if params == "" {params = "void"}
+    const symbol = "foreign_" + sig[0]
+    print("extern " + abiType(sig[1]) + " " + symbol + "(" + params + ") __asm__(NA_LABEL(__USER_LABEL_PREFIX__) \"" + spelling + "\");")
+    const expr=symbol+"("+args+")"
+    if sig[1] == "bool" {print("return na_bool("+expr+");")}
+    else if sig[1] == "string" {print("return na_string_from_c("+expr+");")}
+    else if sig[1] == "void" {print(expr+";return na_nil();")}
+    else {print("return na_int("+expr+");")}
+}
+func emit() {
+    let initTokens: int[] = []
+    let declaration = 0
+    while declaration < positions.length() {
+        cursor[0] = positions[declaration]
+        current[0] = owners[declaration]
+        declaration = declaration + 1
+        if take("const") {
+            initTokens.append(cursor[0])
+            identifier()
+            need(":")
+            readType()
+            need("=")
+            skipInitializer()
+        } else {
+            const sig=header()
+            const spelling = sig[0]
+            sig[0] = find(scope, scope.length(), current[0] + "." + spelling)[1]
+            print(cSignature(sig)+"\{")
+            if sig[2] == "extern" {foreign(sig, spelling)}
+            else {
+                active[0]=0
+                let i=3
+                while i<sig.length() {
+                    const storage=temporary("p_"+sig[i],sig[i+1])
+                    bind(sig[i],sig[i+1],storage[1],"const",0)
+                    i=i+2
+                }
+                writeInstruction("na_safepoint();")
+                const exits=block(sig[1],true)
+                if sig[1]=="void" {emitReturn("na_nil()")}
+                else if !exits {panic("missing return in "+spelling)}
+                flushFrame()
+            }
+            print("\}")
+        }
+        take(";")
+    }
+    const mainSig=find(functions,functions.length(),"main")
+    if mainSig.length()!=3 || mainSig[2]!="native" || mainSig[1]!="int" && mainSig[1]!="void" {panic("invalid entry point")}
+    print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")
+    active[0]=0
+    let i=0
+    while i<initTokens.length() {
+        cursor[0]=initTokens[i]
+        identifier()
+        need(":")
+        const ty=readType()
+        need("=")
+        const init=expression(1, false)
+        compatible(ty,init[0])
+        writeInstruction(globals[i][2]+"="+init[1]+";")
+        i=i+1
+    }
+    flushFrame()
+    print("na_leave(&frame);NaValue status=f_main();na_leave(&global);na_shutdown();return status.tag==NA_INT?(int)status.as.i:0;\}")
+}
+func main() {
+    print("#include \"naviary.h\"")
+    print("#include <stdio.h>")
+    print("#ifdef _WIN32\n#include <io.h>\n#include <fcntl.h>\n#endif")
+    print("#include <stdlib.h>")
+    print("#include <string.h>")
+    print("#define NA_LABEL_RAW(x) #x")
+    print("#define NA_LABEL(x) NA_LABEL_RAW(x)")
+    exports.append(["std.io", "std.io", "module", "std", "io"])
+    exports.append(["std.io.readFile", "std.io.readFile", "item", "std.io", "readFile"])
+    exports.append(["std.io.writeFile", "std.io.writeFile", "item", "std.io", "writeFile"])
+    declare("")
+    print("static NaValue g["+toString(globals.length()+1)+"];")
+    cursor[0]=0
+    emit()
+}

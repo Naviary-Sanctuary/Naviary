@@ -1,0 +1,162 @@
+# Roadmap verification
+
+The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and checks a typed NIR before emitting native code through Clang and LLVM. The nine Naviary snippets in the roadmap are compiled from the Markdown itself. Each declaration-only snippet gets an entry point, and the test asserts the executable's output. See the [roadmap test](../compiler/tests/roadmap.rs). The [language conformance audit](conformance.md) covers the separate language specification. The [current GC comparison](performance.md) records the latest performance measurements.
+
+| Version | Implemented behavior | Verification |
+| --- | --- | --- |
+| 0.0.1 | Lexing, parsing, AST, NIR, IR and separate GC metadata | The first roadmap program prints `3`. Both emitted IR modules pass LLVM's verifier and link to the exported runtime. |
+| 0.0.2 | Classes, instance methods, strings, precise stack roots, mark and sweep | The greeting program prints `Hello, Alice`. C tests keep live references across bitmap-word boundaries and reclaim cycles. |
+| 0.0.3 | Local inference, static annotations, boolean operators, loops, branches and safepoints | Type errors fail before output replacement. Native tests exercise evaluation order, short-circuiting, loop exits and back edges. |
+| 0.0.4–0.0.5 | Single inheritance, overrides, `super`, abstract methods, vtables and multiple interfaces | Dynamic calls through base classes and interfaces select the derived implementation. Constructor tests check inherited field initialization. |
+| 0.0.6 | Growable arrays, append, length, page bitmaps, size classes and free-page lists | Array mutation and map rehashing are exercised during collection. The runtime checks all surviving elements. |
+| 0.0.7–0.0.8 | Optional types, nil coalescing, named tuples, Result propagation, pattern matching, guards and exhaustiveness | Tests cover both Result paths, nil in a range match, guarded cases, nested variants and rejection of incomplete matches. |
+| 0.0.9 | Generic classes and functions, argument inference and constraints | The roadmap's `List<T>` stores and reads an integer. The flock example calls an interface method on a constrained type parameter. Negative tests reject invalid substitutions. |
+| 0.1.0 | File-based modules, visibility, re-exports and collections, string, math and file I/O modules | Tests cover private imports, aliases, cycles, Unicode strings, successful file round trips and I/O errors. |
+| 0.2.0 | Nursery, survivor promotion, mature generation and old-to-young write barriers | The runtime test mutates arrays, maps and sets across collections. The native test retains a linked graph across loop safepoints. |
+| 0.3.0 | Background tri-color marking and sweeping, with root handshakes on the application thread | The large-heap workload updates cross-links while marking, verifies every retained node and drops all roots before checking reclamation. |
+
+## Current verification results
+
+| macOS arm64 pass | Compiler and native toolchain | Rust and integration tests | Public CLI specification probes | Roadmap examples |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Debug, Clang 20.1.8 | 59/59 | 138/138 | 9/9 |
+| 2 | Release, Apple Clang 17.0.0 | 59/59 | 138/138 | 9/9 |
+| 3 | Fresh release build, Clang 20.1.8 | 59/59 | 138/138 | 9/9 |
+
+The nine roadmap examples execute inside one integration test. All 138 individual probe outcomes agreed across passes. Each pass checked formatting and Clippy, verified both LLVM modules, compared two independently linked executables with the expected output, and passed the C runtime suite at 1 byte, 16 KiB and 1 MiB allocation thresholds. Each run also checked the 1,024-frame root checksum at three thresholds, completed all five graph modes at 4 MiB and ran a 16-task Naviary service for one second. The service checks every request's payload checksum, the total latency sample count and zero managed bytes after collection. All three bootstrap stages produced identical C and native binaries. Stage 3 compiled the example and rejected six invalid programs. The Rust seed and the self-hosted compiler also agreed on an imported module and file-I/O fixture, and rejected eleven additional invalid programs.
+
+Linux AArch64 passed all three rounds with Clang and LLVM 14, including 59 Rust and integration tests, 138 public CLI probes and all nine roadmap snippets in each round. Each macOS and Linux round also exercised the performance checker against nine deterministic cases, including measurements exactly at the roadmap limits and invalid work counters. Separate AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer builds ran the C runtime suite, a forced collection in a 16 MiB graph and a 16-task service workload. AddressSanitizer ran with leak detection and stack-use-after-return detection. macOS passed the C regression suite with UndefinedBehaviorSanitizer at all three allocation thresholds. The [performance report](performance.md) gives the measured pause, throughput and memory results for larger and longer workloads.
+
+## Windows and Unicode
+
+Windows x86, x86-64 and ARM64 compilers generated PE executables and DLLs under Wine 10 on Linux. The ARM64 compiler, LLVM-MinGW tools, native Python and test programs ran as ARM64 PE processes. Each of three independent ARM64 runs passed 138 public CLI probes and nine roadmap examples, compared the three bootstrap stages, and ran the DLL host and 16-task service. The DLL host tests repeated load, shutdown and unload, 1,200 concurrent calls per run, reentrant calls, UTF-8 file I/O and cancellation of blocked reads. It also checks a calling thread that already owns a fiber. A separate ARM64 run passed all 58 Rust and integration tests as eight PE binaries. Wine emitted one page-fault diagnostic alongside a successful one-byte-threshold runtime test. Seven repeats of that binary returned status zero with empty stderr. The evidence archive retains the original transcript. [Windows host test](../compiler/tests/windows_host.c) · [Bootstrap verification](../compiler/bootstrap/verify.cmd)
+
+Linked C sources on long Unicode paths can include headers from a parent directory. A 392-code-unit linked path passed under Wine 10 ARM64. Wine 10's implementation of `GetFinalPathNameByHandleW` returned error 234 for a long entry module. On Wine 11 x64, the same compiler successfully checked and ran a 371-code-unit Korean entry path directly, through a local UNC path, through Windows file and directory symbolic links, and through a junction. These runs cover local files. Wine can expose a host Unix symlink as an ordinary file, which changes the directory used to resolve relative imports. Naviary's module aliases preserve nominal type identity; distinct import paths are separate module names. [Wine long-path fix and regression test](https://github.com/wine-mirror/wine/commit/e76a49ae4e056123eaf42febac98f3be298e51fb)
+
+The x86 compiler and both programs it built had PE32 i386 headers. Three churn runs produced `2457075200`. Three live-graph runs verified 262,144 linked objects with a 1 GiB payload and returned `34359607296`. Each process reclaimed all managed bytes on shutdown. The benchmarks accumulate into explicit `i64` values on 32-bit targets. [Churn](../compiler/benches/churn.navi) · [Live graph](../compiler/benches/live.navi)
+
+A separate oracle read the Unicode 17.0 data files independently of the table generator. It compared both simple case conversions and whitespace trimming for all 1,112,064 Unicode scalars and 54 mixed inputs per run. All 66,724,650 checks matched across macOS arm64, Linux AArch64 and the three Windows targets under Wine. Each target ran under three locale selections. Linux maps POSIX to C. The UCD file hashes in the generator pin the checked-in table; rebuilding the compiler needs no network access. [Unicode tables and generator](../compiler/runtime/unicode_tables.py) · [String contract](README.md#L67)
+
+The native performance workflow builds the compiler on each OS and CPU, checks the public CLI, runs the standard 100 MiB and 1 GiB Go comparisons in three fresh processes per configuration, and runs the 16-task service for five minutes. Its six runner configurations cover x64 and ARM64 on macOS, Linux and Windows. It runs on demand or when a dedicated qualification branch is pushed. [Native performance workflow](../.github/workflows/native-performance.yml) · [GitHub runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+## Native representation
+
+The collector uses an explicit shadow stack. At each collection point it follows registered frames and checks bitmap-selected tagged values. Each class has field metadata, a reference bitmap and a vtable. Class and frame maps live in `*_gc_meta.ll`. This implements the roadmap's tracing and dispatch semantics with a different physical layout from its illustrative PC-offset and inline LLVM struct examples. The native suite covers macOS arm64 and Linux AArch64. Linux ARMv7 and x86-64 compilers and their generated executables also run under QEMU.
+
+On macOS arm64 with Clang 20.1.8, the release compiler exported a 102,288-byte runtime archive. Building `func main(){print("Rio")}` produced a 104,608-byte Mach-O executable including its linked runtime. The compiler's ordinary build command removes unused native code at link time on macOS and Linux. These file sizes exclude system libraries loaded by the operating system.
+
+## Reproducing the checks
+
+From the repository root, run the full three-pass check with the compiler's supported Rust toolchain, Clang, LLVM `opt`, Python 3 and a POSIX shell.
+
+```sh
+compiler/tests/verify.sh
+# Example with a second Clang installation on macOS
+CLANG_SECONDARY=/usr/bin/clang compiler/tests/verify.sh
+```
+
+Each pass compiles and executes the tests, checks the specification probes and builds all three stages of the self-hosted bootstrap compiler. The script runs the LLVM verifier on the program and metadata, links the exported archive and compares the resulting executable's stdout with the ordinary build. It runs the C collector tests and the compiled 1,024-frame stack workload at three allocation thresholds each. It also checks every link and checksum in the source graph's five modes at 4 MiB. The third pass builds into an empty target directory. Individual checks can also be run as follows.
+
+```sh
+cargo test --manifest-path compiler/Cargo.toml --locked
+cargo test --release --manifest-path compiler/Cargo.toml --locked
+cargo fmt --manifest-path compiler/Cargo.toml -- --check
+cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+cargo build --release --manifest-path compiler/Cargo.toml
+NAVIARY_GC_VERBOSE=1 compiler/target/release/naviary run compiler/benches/live.navi
+python3 compiler/benches/compare.py compiler/target/release/naviary
+python3 compiler/benches/graph/compare.py
+python3 compiler/benches/graph/compare.py --collector
+python3 compiler/tests/spec_conformance.py compiler/target/release/naviary
+
+mkdir -p build/verification
+clang -std=c11 -O2 -Wall -Wextra -Werror -pthread \
+    compiler/runtime/naviary.c compiler/runtime/heap_bench.c -lm -o build/verification/heap
+build/verification/heap 100
+build/verification/heap 1024
+```
+
+The conformance command exits with status 1 when any observed result differs from the expected behavior or diagnostic. Each probe prints its own result. Cargo regression tests report their own exit status.
+
+## ARMv7 and the native ABI
+
+The cross check used Debian Bookworm on AArch64, Rust 1.95, Clang 14, the GNU ARM hard-float linker and QEMU user-mode emulation. Both the compiler and its output were ARM32 executables. A native program printed `-2147483648` after adding one to the largest target `int`, and `2147483649` after returning an `i64` from an awaited task. An unannotated literal of `2147483648` was rejected on that target. A `Range<i64>` preserved both `2147483648` and `2147483649` through iteration. A generic instance passed through an interface retained its 64-bit type argument and its value when projected to a structural record. The standalone C collector test passed at a one-byte allocation threshold. A separate ARM32 C host linked a generated shared library, checked 32-bit and 64-bit integer returns, and freed a returned UTF-8 string after verifying its contents.
+
+The ARMv7 graph ran in all five modes at both 1 MiB and 513 MiB. Three passes checked 90 executions across Naviary source, the C runtime and Go. The 16-task Naviary service also ran three times on ARMv7 and three times on x86-64 under QEMU. Each execution checked the request checksum, histogram count and zero remaining managed bytes.
+
+With the ARMv7 Rust standard library and Debian cross toolchain installed, point `CLANG` at a wrapper that runs `clang --target=arm-linux-gnueabihf --gcc-toolchain=/usr "$@"`. The following commands use a scratch Cargo target directory and run both stages under QEMU.
+
+```sh
+export CARGO_TARGET_DIR=/tmp/naviary-arm-build
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+cargo build --release --locked --target armv7-unknown-linux-gnueabihf --manifest-path compiler/Cargo.toml
+cat > /tmp/word.navi <<'NAVI'
+func next(n: i64) -> i64 { n + 1 }
+func main() {
+    let word: int = 2147483647
+    print(word + 1)
+    let job = async next(2147483648)
+    print(job.await())
+}
+NAVI
+qemu-arm -L /usr/arm-linux-gnueabihf "$CARGO_TARGET_DIR/armv7-unknown-linux-gnueabihf/release/naviary" build /tmp/word.navi -o /tmp/word32
+readelf -h /tmp/word32
+NAVIARY_GC_THRESHOLD=1 qemu-arm -L /usr/arm-linux-gnueabihf /tmp/word32
+```
+
+## Linux x86-64 and the native ABI
+
+On the same Debian host, QEMU x86-64 7.2.22 ran a Rust 1.95 x86-64 build of the compiler. Clang 14 and the GNU 12.2 cross linker produced ELF64 executables and an ELF64 shared library. The compiled flock example matched the expected output. A separate program running with a one-byte GC trigger checked `i8` and `i32` wraparound, a 64-bit `int` returned from an awaited task, `f32` rounding and generic identity. An x86-64 C process verified the shared library's integer and UTF-8 string results and freed the returned string. The x86-64 C runtime suite passed at 16 KiB. QEMU runs establish executable and ABI compatibility. The performance report uses measurements from macOS arm64 and an AArch64 Linux VM.
+
+With the x86-64 Rust standard library, cross libc and GNU cross linker installed, set `CLANG` to a wrapper invoking `clang --target=x86_64-linux-gnu --gcc-toolchain=/usr "$@"`. From the repository root, run
+
+```sh
+export CARGO_TARGET_DIR=/tmp/naviary-x64-build
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc
+cargo build --release --locked --target x86_64-unknown-linux-gnu --manifest-path compiler/Cargo.toml
+qemu-x86_64 -L /usr/x86_64-linux-gnu "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/naviary" build examples/flock/main.navi -o /tmp/flock-x64
+NAVIARY_GC_THRESHOLD=1 qemu-x86_64 -L /usr/x86_64-linux-gnu /tmp/flock-x64
+```
+
+## Historical baseline before the language and task implementation
+
+Three passes on the final compiler used a macOS debug build with Clang 20.1.8, a release build with Apple Clang 17.0.0 and a fresh release target directory with Clang 20.1.8. Each passed all 44 Rust and integration tests, including native execution of all nine roadmap examples. Each also verified both emitted LLVM modules with `opt`, linked and ran them against the exported archive, compared their output with the integrated build, and passed the standalone C runtime test at GC thresholds of 1 byte, 16 KiB and 1 MiB. Formatting and Clippy passed with warnings treated as errors. The independent language specification audit returned the same result for every individual probe across all three runs. Of the 114 probes, 54 matched the specified behavior or diagnostic and 60 exposed gaps.
+
+The review caught two correctness bugs. The parser discarded the distinction between `.` and `::`, allowing instance values in a static access. The checker now rejects those calls and field accesses, including through a locally shadowed type name. In native code, `break` and `continue` in a nested `while` condition could clear an enclosing loop's GC roots and jump to the wrong loop. The emitter now uses the same loop identity for the jump and the root cleanup. Both behaviors have regression coverage. [Static access](../compiler/src/modules.rs) · [Native control flow](../compiler/tests/native.rs)
+
+GC regression tests cover reuse of slots during concurrent collection, partially occupied string pages, multiple live generations, and Unicode and embedded NULs across the inline and external string representations. The collector skips field traversal for empty objects and classes with a single reference-bitmap word containing zero. Native tests exercise an empty descriptor, a scalar class, an unknown bitmap and a reference in field 65 through promotion and full GC. Independent Linux AArch64 builds exercised AddressSanitizer with leak detection, UndefinedBehaviorSanitizer and ThreadSanitizer on the runtime tests and an 8 MiB concurrent mutation workload. A 16 MiB alternating-survivor graph also passed ASan and UBSan. The Linux Clang 14 release suite passed all 44 Rust and integration tests. [C runtime tests](../compiler/runtime/test.c) · [Graph workload](../compiler/runtime/heap_bench.c)
+
+## Earlier validation before GC and code generation changes
+
+Three checks of the final tree used a debug build with Homebrew Clang 20.1.8, a release build with Apple Clang 17.0.0 and a fresh release target directory with Clang 20.1.8. Each pass ran all 42 Rust and integration tests, including nine compile-and-run checks from the roadmap. Each also verified both LLVM modules with `opt -passes=verify`, manually linked and ran the flock program, and ran the standalone runtime test at allocation thresholds of 1 byte, 4 KiB and 1 MiB. Formatting, Clippy with warnings treated as errors and `git diff --check` passed.
+
+The reviews found and corrected failures in optional range matching on nil, generic inference accepting `void`, inherited constructor fields overwriting values computed by the parent, and the publication order of a concurrent mark bitmap. Runtime regressions move the only reference to each of 512 objects between two mature arrays over twelve major cycles and check each object's identity after the move.
+
+The Linux AArch64 release suite also passed all 42 tests with Rust 1.95.0, Debian Bookworm, Clang 14.0.6 and NPTL 2.36. Separate Linux AArch64 builds exercised AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer on the native runtime and concurrent graph. The macOS runtime passed UBSan and a native leak check. Reachable objects, shutdown cleanup and explicit reclamation before shutdown are checked separately.
+
+## Earlier performance baseline
+
+Measurements used an Apple M3 Pro with 36 GiB RAM on macOS 26.6.2. The compiled Naviary [live-heap program](../compiler/benches/live.navi) retained 262,144 linked observations with distinct 4,097-byte UTF-8 strings. Each of three runs checked every link and returned the checksum `34359607296`. Peak managed allocation was 1.18 GB. Its maximum safepoint pauses were 71, 26 and 89 µs.
+
+The graph comparison constructed the same logical graph in fresh processes, performed the same fixed number of rewrites and verified a checksum. Each size and mode ran three times with rotated execution order. Deferred mode suppresses collection during the timed interval. Scheduled mode uses normal allocation triggers. Forced mode requests one extra full collection and includes the time until completion. Timings are medians. Each percentage is the change in elapsed time relative to the median deferred run. Go 1.26.1 ran with `GOMAXPROCS=2` for this comparison.
+
+| Runtime and payload | Deferred | Scheduled | Forced | Scheduled time change | Forced time change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Naviary, 100 MiB | 2.460 ms | 2.424 ms | 3.429 ms | −1.5% | +39.4% |
+| Naviary, 1 GiB | 106.265 ms | 106.550 ms | 122.528 ms | +0.3% | +15.3% |
+| Go, 100 MiB | 0.385 ms | 0.374 ms | 1.789 ms | −2.9% | +364.7% |
+| Go, 1 GiB | 5.871 ms | 5.808 ms | 12.150 ms | −1.1% | +106.9% |
+
+The 1 GiB Naviary graph had 524,289 managed objects and 1,178,861,696 live managed bytes. Two minor collections occurred during each scheduled 1 GiB timed interval. Both runtimes completed the scheduled 100 MiB timed interval without triggering collection. Explicit full collection outside the timed interval took up to 44.81 ms on the 1 GiB test. Managed byte counts exclude allocator and operating system overhead.
+
+| 1 GiB graph run | Maximum safepoint pause | Mark start | Mark end | Maximum mutator heap-lock wait |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 53 µs | 9 µs | 6 µs | 202 µs |
+| 2 | 47 µs | 8 µs | 6 µs | 1,449 µs |
+| 3 | 48 µs | 8 µs | 7 µs | 575 µs |
+
+Each row takes the maximum from setup, mutation and validation across its three modes. The graph used three stack roots. This measures a wide heap and short root enumeration. The separate allocation benchmark created 2.4 million class instances while retaining 1,024. Over seven timed runs the complete Naviary executable took 50.42 ms with collection enabled and 83.69 ms with collection deferred. Go took 20.99 ms and 21.08 ms. These figures include process startup and shutdown.
+
+The scheduled workload met the 10% time-overhead target in the measured runs. Forced full collection exceeded it at both sizes. Safepoint pauses met the 500 µs target in these workloads. Heap-lock waits stalled the application for longer in two runs. Go completed both workloads faster in absolute time. General Go-level performance and a worst-case 500 µs application stall remain open roadmap targets.
+
+A follow-up instrumented the contested lock during graph construction. The longest reproduced baseline wait was 955 µs while appending to the root array. The collector spent 2 µs scanning under that lock, and 954 µs elapsed between the end of the scan and the application thread's return from the lock call. A separate 48-process paired trial tested a bounded 15 µs spin before parking. Tail latency improved in one mode and regressed in another, so the measured release keeps the original lock behavior.
