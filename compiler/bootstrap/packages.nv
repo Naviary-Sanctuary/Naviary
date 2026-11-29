@@ -1,5 +1,6 @@
 import std.bootstrap.resolvePath;
 import std.io.readFile;
+import std.strings.join;
 
 export class PackageGraph() {
     let root:string=""
@@ -135,6 +136,6 @@ export class PackageGraph() {
         let expected="# Naviary package lock v1\n"
         for name in this.names {expected+=versions[name] ?? ""}
         const saved=match readFile(lock){Ok(data)=>data,Err(reason)=>panic(lock+": "+reason+"; run 'naviary pkg lock'")}
-        if saved!=expected {panic(lock+" is stale; run 'naviary pkg lock'")}
+        if saved!=expected && join(saved.split("\r\n"),"\n")!=expected {panic(lock+" is stale; run 'naviary pkg lock'")}
     }
 }

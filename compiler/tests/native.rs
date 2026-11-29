@@ -243,6 +243,12 @@ fn linked_runtime_preserves_gc_and_standard_library_invariants() {
         "{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
+    let invalid_task = Command::new(&binary)
+        .arg("invalid-task-entry")
+        .output()
+        .unwrap();
+    assert_eq!(invalid_task.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid_task.stderr).contains("unexpected value type"));
     let invalid = Command::new(&binary)
         .arg("invalid-initial-field")
         .output()

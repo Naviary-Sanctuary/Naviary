@@ -73,9 +73,10 @@ impl Function {
         index: usize,
         symbol: &str,
         library: bool,
+        owns_string: bool,
     ) {
         let exported = self.body.is_some();
-        let signature = self.c_signature(&format!("na_foreign{index}"), exported);
+        let signature = self.c_signature(&format!("na_foreign{index}"), exported || owns_string);
         let visibility = if library && exported {
             format!(" NA_NAMED_EXPORT(\"{symbol}\")")
         } else {
@@ -97,6 +98,10 @@ impl Function {
             let call = format!("na_foreign{index}({args})");
             let result = if self.result.c_type() == Some("void") {
                 format!("{call}; return na_nil();")
+            } else if owns_string {
+                format!(
+                    "char *owned={call}; NaValue value=na_string_from_c(owned); free(owned); return value;"
+                )
             } else {
                 format!("return {};", self.result.box_c_value(&call))
             };

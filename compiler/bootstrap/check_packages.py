@@ -37,6 +37,11 @@ cases = [
     ("missing lock", source, {"flock/Naviary.lock":None}, "pkg lock", "pkg lock"),
     ("changed dependency version", source, {"feed/Naviary.pkg":"package feed 0.1.2\n"}, "is stale", "is stale"),
     ("changed dependency spelling", source, {"flock/Naviary.pkg":root_manifest.replace("../새 둥지",".././새 둥지")}, "is stale", "is stale"),
+    ("CRLF lock", source, {}, "", ""),
+    ("mixed newline lock", source, {}, "", ""),
+    ("stale CRLF lock", source, {"feed/Naviary.pkg":"package feed 0.1.2\n"}, "is stale", "is stale"),
+    ("bare CR in lock", source, {}, "is stale", "is stale"),
+    ("missing final newline", source, {}, "is stale", "is stale"),
     ("lock mismatch", source, {"flock/Naviary.lock":"# Naviary package lock v2\n"}, "is stale", "is stale"),
     ("lock is a directory", source, {"flock/Naviary.lock":None,"flock/Naviary.lock/child":""}, "pkg lock", "pkg lock"),
     ("no dependency no lock", "func main(){}", {"flock/Naviary.pkg":"package flock 1.0.0\n","flock/Naviary.lock":None}, "", ""),
@@ -44,6 +49,8 @@ cases = [
     ("dependency source encoding", source, {"새 둥지/src/lib.nv":b"//\xff"}, "UTF-8", "UTF-8"),
     ("whitespace and comments", source, {"flock/Naviary.pkg":" # comment\r\npackage\u2003flock\t0.1.0\r\npath birds ../새 둥지\n"}, "", ""),
     ("diamond dependency", source, {"flock/Naviary.pkg":root_manifest+"path feed ../feed\n"}, "", ""),
+    ("added package with boundary whitespace", "import weather;func main(){print(weather.humidity())}", {}, "", ""),
+    ("added package with native separator", "import weather;func main(){print(weather.humidity())}", {}, "", ""),
     ("absolute package path", source, {}, "", ""),
     ("rooted dependency on a UNC share", source, {}, "", ""),
     ("package directory symlink", source, {}, "", ""),
@@ -73,6 +80,29 @@ for label, code, changes, seed_error, stage_error in cases:
             file=tree/key
             file.parent.mkdir(parents=True,exist_ok=True)
             file.write_bytes(value.encode())
+        if label.startswith("added package with "):
+            if label.endswith("whitespace") and os.name=="nt":
+                continue
+            if label.endswith("whitespace"):
+                folder=app/"\u2003날씨 "
+                argument=folder.name
+                spelling="./"+folder.name+"/."
+            elif os.name=="nt":
+                folder=tree/"weather"
+                argument="..\\weather"
+                spelling="../weather"
+            else:
+                folder=tree/"weather\\extra"
+                argument="../"+folder.name
+                spelling=argument
+            (folder/"src").mkdir(parents=True)
+            (folder/"Naviary.pkg").write_bytes(b"package weather 0.1.0\n")
+            (folder/"src/lib.nv").write_bytes(b"export func humidity()->int{50}")
+            subprocess.run([seed,"pkg","add",argument],cwd=app,check=True,capture_output=True,timeout=30)
+            for filename,line in [("Naviary.pkg","path weather "),("Naviary.lock","path flock weather ")]:
+                if (line+spelling).encode() not in (app/filename).read_bytes().splitlines():
+                    sys.exit(f"{label}: {filename} has the wrong dependency spelling")
+            subprocess.run([seed,"pkg","check"],cwd=app,check=True,capture_output=True,timeout=30)
         if label=="rooted dependency on a UNC share":
             if os.name!="nt" or not tree.drive.endswith(":"):
                 continue
@@ -94,6 +124,15 @@ for label, code, changes, seed_error, stage_error in cases:
         if label=="diamond dependency":
             (app/"Naviary.pkg").write_bytes(changes["flock/Naviary.pkg"].encode())
         subprocess.run([seed,"pkg","lock"],cwd=app,check=True,capture_output=True,timeout=30)
+        if label in ("CRLF lock", "mixed newline lock", "stale CRLF lock", "bare CR in lock", "missing final newline"):
+            lock=app/"Naviary.lock"
+            original=lock.read_bytes()
+            if label=="bare CR in lock":
+                lock.write_bytes(original.replace(b"\n",b"\r",1))
+            elif label=="missing final newline":
+                lock.write_bytes(original[:-1])
+            else:
+                lock.write_bytes(original.replace(b"\n",b"\r\n",1 if label=="mixed newline lock" else -1))
         for key,value in changes.items():
             file=tree/key
             if value is None:

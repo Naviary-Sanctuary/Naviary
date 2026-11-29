@@ -627,7 +627,9 @@ impl Resolver {
             return Ok(());
         }
         let mut inner;
-        let locals = if let ExprKind::PipeCall(_, _, _, Some(binding)) = &mut e.kind {
+        let locals = if let ExprKind::PipeCall(_, _, _, Some(binding))
+        | ExprKind::Launch(_, Some(binding)) = &mut e.kind
+        {
             self.expr(binding.value.as_mut().unwrap(), locals, types)?;
             inner = locals.clone();
             inner.insert(binding.name.clone());
@@ -641,7 +643,7 @@ impl Resolver {
                 self.expr(value, locals, types)
             }
             ExprKind::Spread(obj)
-            | ExprKind::Launch(obj)
+            | ExprKind::Launch(obj, _)
             | ExprKind::Member(obj, _)
             | ExprKind::Try(obj)
             | ExprKind::Unary(_, obj) => self.expr(obj, locals, types),

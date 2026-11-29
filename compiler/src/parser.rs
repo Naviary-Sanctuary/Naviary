@@ -1178,11 +1178,26 @@ impl<'s> Parser<'s> {
         let kind = match self.word() {
             "async" => {
                 self.advance();
-                let invocation = self.expr(17)?;
+                let mut invocation = self.expr(17)?;
+                let mut receiver = None;
+                if let ExprKind::Block(body) = &mut invocation.kind
+                    && let [Stmt::Bind(binding), Stmt::Expr(guard)] = body.as_mut_slice()
+                    && binding.name.starts_with("$optional")
+                    && let ExprKind::If(_, yes, _) = &mut guard.kind
+                    && let [Stmt::Expr(member)] = yes.as_mut_slice()
+                    && matches!(member.kind, ExprKind::Call(..))
+                {
+                    let call = std::mem::replace(&mut member.kind, ExprKind::Nil);
+                    let Stmt::Bind(binding) = body.swap_remove(0) else {
+                        unreachable!()
+                    };
+                    receiver = Some(Box::new(binding));
+                    invocation.kind = call;
+                }
                 if !matches!(invocation.kind, ExprKind::Call(..)) {
                     return Err(self.error("async requires a call"));
                 }
-                ExprKind::Launch(Box::new(invocation))
+                ExprKind::Launch(Box::new(invocation), receiver)
             }
             "true" | "false" => ExprKind::Bool(self.advance() == "true"),
             "nil" => {

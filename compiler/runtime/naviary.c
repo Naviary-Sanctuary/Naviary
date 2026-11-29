@@ -113,10 +113,10 @@ struct NaObj {
     uint64_t generation;
     _Atomic size_t length;
     union {size_t capacity, nmethods;};
-    union { NaValue *values; Entry *entries; int64_t start; const NaType *type; char *bytes; } data;
-    union { const NaMethod *vtable; Page *string_page; TaskFiber *task; size_t record_shape; };
+    union { NaValue *values; NaPayload *elements; Entry *entries; int64_t start; const NaType *type; char *bytes; } data;
+    union { const NaMethod *vtable; uint8_t *element_tags; Page *string_page; TaskFiber *task; size_t record_shape; };
     uint32_t cached_length;
-    uint16_t cached_field;
+    union { uint16_t cached_field; atomic_bool array_has_refs; };
     uint8_t kind, slot;
 };
 struct Page {
@@ -152,7 +152,7 @@ static struct {
     size_t unmarked_at_start;
     Page *string_pages[STRING_CLASSES];
     _Atomic size_t string_pool_capacity;
-    Page *pages, *sweep_page, *free_pages[6];
+    Page *pages, *sweep_page, *free_pages[9];
     NaObj *young, *remembered;
     Page *gray, *gray_tail;
     NaValue insertions[128];
@@ -246,10 +246,11 @@ NaValue na_type_token(size_t constructor, const NaValue *arguments, size_t count
     return na_int((int64_t)t->id);
 }
 
+static const size_t class_stride[] = {64, 80, 96, 112, 128, 256, 512, 1024, 2048};
 static size_t size_class(size_t stride) {
-    // Classes are powers of two from 64 through 2048 bytes.
-    size_t index = 0;
-    while (index < 5 && stride > ((size_t)64 << index)) index++;
+    if (stride <= 128) return stride <= 64 ? 0 : (stride - 49) / 16;
+    size_t index = 5;
+    while (index < 8 && stride > class_stride[index]) index++;
     return index;
 }
 
@@ -277,7 +278,7 @@ static NaObj *allocate(enum Kind kind, size_t extra) {
     bool external_string = kind == STRING && extra > 2048 - sizeof(NaObj);
     size_t need = storage_size(1, sizeof(NaObj), external_string ? 0 : extra);
     size_t cls = size_class(need);
-    size_t stride = need <= 2048 ? (size_t)64 << cls : need;
+    size_t stride = need <= 2048 ? class_stride[cls] : need;
     Page *p = need <= 2048 ? gc.free_pages[cls] : NULL;
     if (!p) {
         size_t slots = need <= 2048 ? 64 : 1;
@@ -287,7 +288,7 @@ static NaObj *allocate(enum Kind kind, size_t extra) {
         p->metadata = (Slot *)((char *)p->storage + slots * stride);
         if (gc.pages) gc.pages->prev = &p->next;
         gc.pages = p;
-        if (slots > 1) link_free_page(p, &gc.free_pages[size_class(p->stride)]);
+        if (slots > 1) link_free_page(p, &gc.free_pages[cls]);
     }
     unsigned slot = (unsigned)__builtin_ctzll(~p->occupied);
     uint64_t bit = UINT64_C(1) << slot;
@@ -365,8 +366,8 @@ static void release(NaObj *obj) {
             free(obj->data.bytes);
         }
     } else if (obj->kind == ARRAY) {
-        bytes += obj->capacity * sizeof(NaValue);
-        free(obj->data.values);
+        bytes += obj->capacity * (sizeof(NaPayload) + 1);
+        free(obj->data.elements);
     } else if (obj->kind == MAP || obj->kind == SET) {
         bytes += obj->capacity * sizeof(Entry);
         free(obj->data.entries);
@@ -399,7 +400,8 @@ static void shade(NaValue v, bool minor) {
     if (!minor) gc.unmarked_at_start--;
     // The marker is the only bitmap writer while the mutator tests insertion barriers.
     atomic_store_explicit(&p->marked, marked | bit, memory_order_relaxed);
-    if (obj->kind == STRING || obj->kind == RANGE) return;
+    if (obj->kind == STRING || obj->kind == RANGE ||
+            (obj->kind == ARRAY && !atomic_load_explicit(&obj->array_has_refs, memory_order_relaxed))) return;
     if (obj->kind == OBJECT) {
         const NaType *type = obj->data.type;
         if (atomic_load_explicit(&obj->length, memory_order_relaxed) == 0 ||
@@ -492,18 +494,25 @@ static void publish_edge(NaValue value) {
 
 // Fixed-size stores contend only with a marker scanning the same stripe. There is one mutator.
 static void store_edge(NaObj *owner, size_t index, NaValue *slot, NaValue value) {
+    pthread_mutex_t *edge = NULL;
     if (gc.mark_generation != 0) {
         publish_edge(value);
         if (owner->kind == OBJECT && value.tag == NA_REF && slot->tag == NA_REF) {
-            // The tag stays stable while the marker reads this pointer independently.
             __atomic_store_n(&slot->as.p, value.as.p, __ATOMIC_RELEASE);
-        } else {
-            pthread_mutex_t *edge = edges_of(owner);
-            mutator_lock(edge);
-            *slot = value;
-            pthread_mutex_unlock(edge);
+            remember_edge(owner, index, value);
+            return;
         }
+        edge = edges_of(owner);
+        mutator_lock(edge);
+    }
+    if (owner->kind == ARRAY) {
+        if ((uint64_t)value.tag > NA_REF) na_fail("invalid value tag");
+        if (value.tag == NA_REF && !atomic_load_explicit(&owner->array_has_refs, memory_order_relaxed))
+            atomic_store_explicit(&owner->array_has_refs, true, memory_order_relaxed);
+        owner->element_tags[index] = (uint8_t)value.tag;
+        owner->data.elements[index] = value.as;
     } else *slot = value;
+    if (edge) pthread_mutex_unlock(edge);
     remember_edge(owner, index, value);
 }
 
@@ -577,8 +586,9 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
                         slots[1].tag == NA_REF && slots[63].tag == NA_REF) {
                     uintptr_t base = (uintptr_t)slots[0].as.p;
                     uintptr_t step = (uintptr_t)slots[1].as.p - base;
-                    if (step >= 64 && step <= 2048 && !(step & (step - 1)) &&
-                            (uintptr_t)slots[63].as.p == base + 63 * step) {
+                    bool power_of_two = !(step & (step - 1));
+                    if (step >= 64 && step <= 2048 && (uintptr_t)slots[63].as.p == base + 63 * step &&
+                            (power_of_two || slots[0].as.p->page->stride == step)) {
                         uint64_t tag_mismatch = 0;
                         for (size_t j = 0; j < 64; j++) tag_mismatch |= (uint64_t)(slots[j].tag ^ NA_REF);
                         uintptr_t address_mismatch = 0;
@@ -587,7 +597,9 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
                                 address_mismatch |= (uintptr_t)slots[j].as.p ^ (base + j * step);
                         }
                         if (!tag_mismatch && !address_mismatch) {
-                            gc.snapshot[(*offset)++] = base | (unsigned)(__builtin_ctzll(step) - 5);
+                            // Tag 7 uses the immutable allocation-page stride of the first object.
+                            unsigned tag = power_of_two ? (unsigned)(__builtin_ctzll(step) - 5) : 7;
+                            gc.snapshot[(*offset)++] = base | tag;
                             continue;
                         }
                     }
@@ -619,7 +631,7 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
                 if (run & 7) {
                     ++*offset;
                     uintptr_t start = run & ~(uintptr_t)7;
-                    uintptr_t step = (uintptr_t)32 << (run & 7);
+                    uintptr_t step = (run & 7) == 7 ? ((NaObj *)start)->page->stride : (uintptr_t)32 << (run & 7);
                     for (size_t i = 0; i < 64; i++) {
                         NaValue v = f->slots[block + i];
                         if (v.tag == NA_REF && (uintptr_t)v.as.p != start + i * step) shade(v, false);
@@ -713,6 +725,9 @@ static inline NaValue mark_edges(NaObj *obj, size_t start, size_t end, bool mino
             NaValue *slot = &((NaValue *)(obj + 1))[i];
             if (slot->tag != NA_REF) continue;
             value = (NaValue){NA_REF, {.p = __atomic_load_n(&slot->as.p, __ATOMIC_ACQUIRE)}};
+        } else if (obj->kind == ARRAY) {
+            if (obj->element_tags[i] != NA_REF) continue;
+            value = (NaValue){NA_REF, obj->data.elements[i]};
         } else value = obj->data.values[i];
         shade(value, minor);
         if (remember && value.tag == NA_REF && value.as.p->generation == gc.generation &&
@@ -737,7 +752,7 @@ static void mark_slice(bool minor) {
             if (gc.snapshot_count != initial) break;
             gc.snapshot_count--;
             uintptr_t start = pointer & ~(uintptr_t)7;
-            uintptr_t step = (uintptr_t)32 << (pointer & 7);
+            uintptr_t step = (pointer & 7) == 7 ? ((NaObj *)start)->page->stride : (uintptr_t)32 << (pointer & 7);
             for (size_t i = 64; i; i--)
                 shade((NaValue){NA_REF, {.p = (NaObj *)(start + (i - 1) * step)}}, false);
             break;
@@ -866,7 +881,7 @@ static bool collect_minor(uint64_t deadline) {
             gc.major_debt += p->stride + sizeof(Slot);
             if (obj->kind == STRING && obj->data.bytes != (char *)(obj + 1))
                 gc.major_debt += obj->string_page ? obj->string_page->stride : obj->length + 1;
-            if (obj->kind == ARRAY) gc.major_debt += obj->capacity * sizeof(NaValue);
+            if (obj->kind == ARRAY) gc.major_debt += obj->capacity * (sizeof(NaPayload) + 1);
             if (obj->kind == MAP || obj->kind == SET) gc.major_debt += obj->capacity * sizeof(Entry);
         }
     }
@@ -1315,8 +1330,8 @@ static unsigned utf8_read(const unsigned char *s, size_t n, uint32_t *codepoint)
     return count;
 }
 
-static bool utf8_count(const char *bytes, size_t length, size_t *count) {
-    *count = 0;
+static NaValue string_from_utf8(const char *bytes, size_t length) {
+    size_t scalars = 0;
     for (size_t i = 0; i < length;) {
         size_t start = i;
         while (length - i >= sizeof(uint64_t)) {
@@ -1326,21 +1341,15 @@ static bool utf8_count(const char *bytes, size_t length, size_t *count) {
             i += sizeof word;
         }
         while (i < length && (unsigned char)bytes[i] < 0x80) i++;
-        *count += i - start;
+        scalars += i - start;
         while (i < length && (unsigned char)bytes[i] >= 0x80) {
             uint32_t cp;
             unsigned width = utf8_read((const unsigned char *)bytes + i, length - i, &cp);
-            if (!width) return false;
+            if (!width) return na_nil();
             i += width;
-            (*count)++;
+            scalars++;
         }
     }
-    return true;
-}
-
-NaValue na_string(const char *bytes, size_t length) {
-    size_t scalars;
-    if (!utf8_count(bytes, length, &scalars)) na_fail("invalid UTF-8 string");
     size_t size = storage_size(length, 1, 1);
     bool locked = lock_allocation();
     NaObj *obj = allocate(STRING, size);
@@ -1350,6 +1359,12 @@ NaValue na_string(const char *bytes, size_t length) {
     if (length) memcpy(data, bytes, length);
     data[length] = 0;
     return (NaValue){NA_REF, {.p = obj}};
+}
+
+NaValue na_string(const char *bytes, size_t length) {
+    NaValue result = string_from_utf8(bytes, length);
+    if (result.tag == NA_NIL) na_fail("invalid UTF-8 string");
+    return result;
 }
 
 static NaValue allocate_instance(const NaMethod *vtable, size_t nmethods, size_t nfields, const NaType *type, const NaValue *values) {
@@ -1460,22 +1475,47 @@ NaValue na_set_field(NaValue self, size_t index, NaValue value) {
 NaValue na_array_slice(NaValue array, size_t first, size_t last) {
     NaObj *obj = require_kind(array, ARRAY);
     if (first > last || last > obj->length) na_fail("invalid array slice");
-    return na_array(first == last ? NULL : obj->data.values + first, last-first);
+    size_t count = last - first;
+    NaValue result = na_array(NULL, count);
+    if (!count) return result;
+    NaObj *copy = result.as.p;
+    memcpy(copy->data.elements, obj->data.elements + first, count * sizeof(NaPayload));
+    memcpy(copy->element_tags, obj->element_tags + first, count);
+    if (!atomic_load_explicit(&obj->array_has_refs, memory_order_relaxed)) return result;
+    const uint8_t *first_ref = memchr(copy->element_tags, NA_REF, count);
+    if (!first_ref) return result;
+    atomic_store_explicit(&copy->array_has_refs, true, memory_order_relaxed);
+    if (gc.mark_generation != 0) {
+        for (size_t i = (size_t)(first_ref - copy->element_tags); i < count; i++)
+            if (copy->element_tags[i] == NA_REF) publish_edge((NaValue){NA_REF, copy->data.elements[i]});
+    }
+    return result;
 }
 
 NaValue na_array(const NaValue *items, size_t count) {
-    size_t bytes = storage_size(count, sizeof(NaValue), 0);
-    NaValue *copy = count ? malloc(bytes) : NULL;
+    size_t bytes = storage_size(count, sizeof(NaPayload) + 1, 0);
+    NaPayload *copy = count ? malloc(bytes) : NULL;
     if (count && !copy) na_fail("out of memory");
-    if (count) memcpy(copy, items, bytes);
+    uint8_t *tags = count ? (uint8_t *)(copy + count) : NULL;
+    bool references = false;
+    if (items) {
+        for (size_t i = 0; i < count; i++) {
+            if ((uint64_t)items[i].tag > NA_REF) na_fail("invalid value tag");
+            references |= items[i].tag == NA_REF;
+            tags[i] = (uint8_t)items[i].tag;
+            copy[i] = items[i].as;
+        }
+    } else if (count) memset(copy, 0, bytes);
     bool locked = lock_allocation();
     NaObj *obj = allocate(ARRAY, 0);
+    atomic_init(&obj->array_has_refs, references);
     obj->length = count;
     obj->capacity = count;
     gc.nursery_edges += count;
-    obj->data.values = copy;
+    obj->data.elements = copy;
+    obj->element_tags = tags;
     account(bytes);
-    if (gc.mark_generation != 0) {
+    if (items && gc.mark_generation != 0) {
         for (size_t i = 0; i < count; i++) publish_edge(items[i]);
     }
     if (locked) pthread_mutex_unlock(&gc.allocation);
@@ -1493,14 +1533,21 @@ NaValue na_append(NaValue array, NaValue value) {
     bool locked = grow && lock_allocation();
     if (grow) {
         size_t cap = obj->capacity ? storage_size(obj->capacity, 2, 0) : 4;
-        NaValue *data = realloc(obj->data.values, storage_size(cap, sizeof(NaValue), 0));
+        NaPayload *data = realloc(obj->data.elements, storage_size(cap, sizeof(NaPayload) + 1, 0));
         if (!data) na_fail("out of memory");
-        account((cap - obj->capacity) * sizeof(NaValue));
-        obj->data.values = data;
+        uint8_t *tags = (uint8_t *)(data + cap);
+        if (length) memmove(tags, data + obj->capacity, length);
+        account((cap - obj->capacity) * (sizeof(NaPayload) + 1));
+        obj->data.elements = data;
+        obj->element_tags = tags;
         obj->capacity = cap;
     }
     if (obj->generation == gc.generation) gc.nursery_edges++;
-    obj->data.values[length] = value;
+    if ((uint64_t)value.tag > NA_REF) na_fail("invalid value tag");
+    if (value.tag == NA_REF && !atomic_load_explicit(&obj->array_has_refs, memory_order_relaxed))
+        atomic_store_explicit(&obj->array_has_refs, true, memory_order_relaxed);
+    obj->element_tags[length] = (uint8_t)value.tag;
+    obj->data.elements[length] = value.as;
     atomic_store_explicit(&obj->length, length + 1, memory_order_release);
     remember_edge(obj, length, value);
     if (locked) pthread_mutex_unlock(&gc.allocation);
@@ -1513,7 +1560,7 @@ NaValue na_spread_arguments(NaValue array, size_t fixed, bool variadic) {
     size_t length = values->length;
     if (length < fixed || (!variadic && length != fixed)) na_fail("incorrect number of spread arguments");
     if (!variadic) return na_nil();
-    return na_array(length == fixed ? NULL : values->data.values + fixed, length - fixed);
+    return na_array_slice(array, fixed, length);
 }
 
 NaValue na_extend(NaValue array, NaValue values) {
@@ -1630,7 +1677,7 @@ NaValue na_typed_array_at(NaValue container, NaValue key) {
     size_t length = atomic_load_explicit(&obj->length, memory_order_relaxed);
     if (key.tag != NA_INT || key.as.i < 0 || (uint64_t)key.as.i >= length) na_fail("index out of bounds");
     size_t i = (size_t)key.as.i;
-    return obj->data.values[i];
+    return (NaValue){obj->element_tags[i], obj->data.elements[i]};
 }
 
 NaValue na_index(NaValue container, NaValue key) {
@@ -1643,7 +1690,7 @@ NaValue na_index(NaValue container, NaValue key) {
     if (key.tag != NA_INT || key.as.i < 0 || key.as.i >= na_length(container).as.i)
         na_fail("index out of bounds");
     size_t i = (size_t)key.as.i;
-    if (obj->kind == ARRAY) return obj->data.values[i];
+    if (obj->kind == ARRAY) return (NaValue){obj->element_tags[i], obj->data.elements[i]};
     if (obj->kind == RANGE) return na_int(obj->data.start + key.as.i);
     if (obj->kind == STRING) {
         const char *s = obj->data.bytes;
@@ -1701,7 +1748,7 @@ NaValue na_set_index(NaValue container, NaValue key, NaValue value) {
         if (key.tag != NA_INT || key.as.i < 0 || (uint64_t)key.as.i >= obj->length)
             na_fail("index out of bounds");
         size_t index = (size_t)key.as.i;
-        store_edge(obj, index, &obj->data.values[index], value);
+        store_edge(obj, index, NULL, value);
         return na_nil();
     }
     bool marking = gc.mark_generation != 0;
@@ -2066,10 +2113,12 @@ static void enqueue_task(TaskFiber *fiber) {
 }
 
 NaValue na_spawn(NaValue thunk) {
+    NaValue handle = na_instance(NULL, 0, &task_type, (NaValue[]){thunk,na_nil()});
+    if (thunk.tag == NA_NIL) return handle;
     if (!tasks.active) tasks.active = &tasks.main;
     TaskFiber *fiber = calloc(1, sizeof *fiber);
     if (!fiber) na_fail("out of memory creating task");
-    fiber->handle = na_instance(NULL, 0, &task_type, (NaValue[]){thunk,na_nil()});
+    fiber->handle = handle;
     fiber->handle.as.p->task = fiber;
     fiber->next = tasks.all;
     fiber->prev = &tasks.all;
@@ -2365,12 +2414,13 @@ static NaValue file_io(NaValue filename, const NaValue *content) {
     } else {
         file_worker(work);
     }
-    size_t count;
     NaValue result;
     if (work->error) result=io_error(strerror(work->error));
     else if (work->writing) result=na_result(true,na_bool(true));
-    else if (utf8_count(work->size ? work->bytes : "",work->size,&count)) result=na_result(true,na_string(work->size ? work->bytes : "",work->size));
-    else result=io_error("file contains invalid UTF-8");
+    else {
+        NaValue text = string_from_utf8(work->bytes, work->size);
+        result = text.tag == NA_NIL ? io_error("file contains invalid UTF-8") : na_result(true, text);
+    }
     if (work!=&direct || !work->writing) free(work->bytes);
     if (work!=&direct) {free(work->path); free(work);}
     return result;
@@ -2487,14 +2537,12 @@ NaValue na_builtin(const char *name, const NaValue *args, size_t argc) {
                 text = next;
             }
         }
-        size_t scalars;
-        if (!utf8_count(text, used, &scalars)) {
-            free(text);
+        NaValue input = string_from_utf8(text, used);
+        free(text);
+        if (input.tag == NA_NIL) {
             fputs("Naviary panic: invalid UTF-8 source\n", stderr);
             exit(1);
         }
-        NaValue input = na_string(text, used);
-        free(text);
         return input;
     }
     if (!strcmp(name, "std.bootstrap.character") && argc == 1) {
@@ -2597,12 +2645,12 @@ NaValue na_builtin(const char *name, const NaValue *args, size_t argc) {
             NaObj *list = require_kind(a, ARRAY), *separator = require_kind(b, STRING);
             size_t count = list->length;
             size_t len = count && separator->length ? storage_size(count - 1, separator->length, 0) : 0;
-            for (size_t i=0; i<count; i++) len = storage_size(require_kind(list->data.values[i], STRING)->length, 1, len);
+            for (size_t i=0; i<count; i++) len = storage_size(require_kind((NaValue){list->element_tags[i], list->data.elements[i]}, STRING)->length, 1, len);
             char *buffer = malloc(len ? len : 1);
             if (!buffer) na_fail("out of memory");
             size_t at=0;
             for (size_t i=0; i<count; i++) {
-                NaObj *item=list->data.values[i].as.p;
+                NaObj *item=list->data.elements[i].p;
                 if (i) { memcpy(buffer+at, separator->data.bytes, separator->length); at+=separator->length; }
                 memcpy(buffer+at, item->data.bytes, item->length); at+=item->length;
             }

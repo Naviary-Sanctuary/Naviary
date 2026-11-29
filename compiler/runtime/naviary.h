@@ -5,9 +5,10 @@
 #include <stdint.h>
 
 typedef enum { NA_NIL, NA_INT, NA_FLOAT, NA_BOOL, NA_REF } NaTag;
+typedef union { int64_t i; double f; struct NaObj *p; } NaPayload;
 typedef struct {
     int64_t tag;
-    union { int64_t i; double f; struct NaObj *p; } as;
+    NaPayload as;
 } NaValue;
 typedef struct { const char *name; size_t nfields; const uint64_t *references; } NaType;
 typedef struct { const NaType *type; const char *name; size_t length; } NaAnnotation;
@@ -63,6 +64,7 @@ NaValue na_print(NaValue value);
 NaValue na_instance(const NaMethod *vtable, size_t nmethods, const NaType *type, const NaValue *values);
 NaValue na_object(const NaMethod *vtable, size_t nmethods, size_t nfields);
 NaMethod na_method(NaValue self, size_t slot);
+/* A closure runs as a task. A nil thunk returns an already-completed task with a nil result. */
 NaValue na_spawn(NaValue thunk);
 NaValue na_await(NaValue task);
 NaValue na_closure(const NaMethod *entry, const NaValue *captures, size_t count);

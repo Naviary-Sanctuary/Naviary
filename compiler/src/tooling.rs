@@ -286,12 +286,25 @@ pub fn package(args: &[OsString]) -> Result<(), String> {
             .to_str()
             .filter(|p| !p.contains(['\n', '\r']))
             .ok_or("dependency path must be single-line UTF-8")?;
-        let graph = Packages::with_dependency(root, Some((&package.name, relative)))?;
+        let mut stored = relative.to_owned();
+        #[cfg(windows)]
+        if !given.is_absolute() {
+            stored = stored.replace('\\', "/");
+        }
+        // The line-oriented manifest trims its path field. Keep significant whitespace
+        // within components when the user selected a directory whose name contains it.
+        if stored.starts_with(char::is_whitespace) {
+            stored.insert_str(0, "./");
+        }
+        if stored.ends_with(char::is_whitespace) {
+            stored.push_str("/.");
+        }
+        let graph = Packages::with_dependency(root, Some((&package.name, &stored)))?;
         let manifest = root.join(Package::MANIFEST);
         let old = fs::read_to_string(&manifest).map_err(|e| e.to_string())?;
         fs::write(
             stage.path().join("manifest"),
-            format!("{}\npath {} {}\n", old.trim_end(), package.name, relative),
+            format!("{}\npath {} {}\n", old.trim_end(), package.name, stored),
         )
         .and_then(|_| fs::write(stage.path().join("lock"), graph.lockfile()))
         .and_then(|_| stage.publish(root, [("manifest", &manifest), ("lock", &lock)]))

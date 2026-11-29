@@ -230,7 +230,7 @@ pub enum ExprKind {
     Match(Box<Expr>, Vec<Arm>),
     Block(Block),
     Try(Box<Expr>),
-    Launch(Box<Expr>),
+    Launch(Box<Expr>, Option<Box<Binding>>),
 }
 
 #[derive(Debug, Clone)]

@@ -892,7 +892,7 @@ func transaction() {
 
 All functions in Naviary are declared synchronous. Concurrency is a call-site choice.  
 The language introduces a single keyword `async` (call-site only) and a standard library type `Task<T>`.  
-The receiver and arguments are evaluated in source order when the task is started. A task result requires an explicit `await()`. Calling it suspends the caller until the result is available. Multiple callers can await the same result. Tasks share an application thread and yield at safepoints. While a standard file operation waits, other runnable tasks can proceed. A synchronous foreign C call occupies the application thread for its duration. Await a task before program exit when its completion matters.
+The receiver and arguments are evaluated in source order when the task is started. A task result requires an explicit `await()`. Calling it suspends the caller until the result is available. An optional call such as `async bird?.feed(amount())` always returns a task. A nil receiver skips the arguments and produces a completed task whose await result is nil. A present receiver captures the arguments at launch and invokes its method in the task. A void method produces a `Task<void>`. Multiple callers can await the same result. Tasks share an application thread and yield at safepoints. While a standard file operation waits, other runnable tasks can proceed. A synchronous foreign C call occupies the application thread for its duration. Await a task before program exit when its completion matters.
 
 ```naviary
 let t = async fetch(3) // act like goroutine

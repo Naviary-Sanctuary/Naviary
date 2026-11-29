@@ -176,7 +176,8 @@ impl Packages {
         }
         let saved = fs::read_to_string(&path)
             .map_err(|e| format!("{}: {e}; run 'naviary pkg lock'", path.display()))?;
-        if saved != self.lockfile() {
+        let expected = self.lockfile();
+        if saved != expected && saved.replace("\r\n", "\n") != expected {
             return Err(format!(
                 "{} is stale; run 'naviary pkg lock'",
                 path.display()

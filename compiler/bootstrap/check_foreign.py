@@ -1,5 +1,6 @@
 """Run shared libraries and a GC-instrumented native service from both compilers."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +43,34 @@ with tempfile.TemporaryDirectory(prefix="naviary-foreign-") as temporary:
             result = subprocess.run([host, mode], cwd=work, env=environment, capture_output=True, timeout=30)
             if result.returncode != 1 or message not in result.stderr:
                 sys.exit(f"{backend} {mode}: exit {result.returncode}, stderr {result.stderr!r}")
+
+        # A second module imports a locally defined C symbol that returns caller-owned
+        # memory. An external C symbol still returns borrowed storage.
+        (work / "producer.nv").write_text('export extern func bird_copy(s:string)->string{s}', encoding="utf-8")
+        (work / "consumer.nv").write_text('extern func bird_copy(s:string)->string;extern func getenv(k:string)->string;'
+            'export func call()->string{bird_copy(getenv("NAVIARY_BIRD_NAME"))}', encoding="utf-8")
+        entry = work / "ownership.navi"
+        entry.write_text('import producer;import consumer;func main(){for i in 0..3 {print(consumer.call())}}', encoding="utf-8")
+        executable = work / ("ownership.exe" if os.name == "nt" else "ownership")
+        if backend == "seed":
+            ir = work / "ownership.ll"
+            subprocess.run([seed, "compile", entry, "-o", ir], check=True)
+            # Check that the actual C return pointer is used for both the managed copy and free.
+            assembly=ir.read_text(encoding="utf-8")
+            released=re.search(r"call[^\n]*@na_string_from_c\([^\n]*? (%[-\w.]+)\)[^\n]*\n\s*(?:tail )?call void @free\([^\n]*? \1\)", assembly)
+            subprocess.run([seed, "build", entry, "-o", executable], check=True)
+        else:
+            generated=subprocess.run([stage], cwd=work, input=entry.read_bytes(), capture_output=True, check=True).stdout
+            released=re.search(rb"na_string_from_c\((\w+)\);\s*free\(\1\)", generated)
+            (work / "ownership.c").write_bytes(generated)
+            flags=["-Wl,-Bstatic,-lwinpthread,-Bdynamic"] if os.name == "nt" else []
+            subprocess.run([cc,"-std=c11","-O2","-Wall","-Werror","-I",runtime,work/"ownership.c",
+                            archive,*flags,"-pthread","-lm","-o",executable],check=True)
+        if not released:
+            sys.exit(f"{backend}: a C string returned by a local export must be released after copying")
+        run=subprocess.run([executable],env=dict(environment,NAVIARY_BIRD_NAME="Kea"),check=True,capture_output=True)
+        if run.stdout.splitlines()!=[b"Kea"]*3:
+            sys.exit(f"{backend}: incorrect owned/borrowed C string round-trip {run.stdout!r}")
 
         for name, source in (("service", graph / "soak" / "main.navi"), ("root_lifetimes", sources / "root_lifetimes.navi")):
             program = work / (name + (".exe" if os.name == "nt" else ""))

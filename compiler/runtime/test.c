@@ -13,6 +13,10 @@
 #include <windows.h>
 #endif
 
+// Embedding clients pass this 16-byte value by value across the C ABI.
+_Static_assert(offsetof(NaValue, tag) == 0 && offsetof(NaValue, as) == 8 &&
+               sizeof(NaValue) == 16, "NaValue ABI changed");
+
 static NaValue first_field(NaValue self, const NaValue *args) {
     (void)args;
     return na_field(self, 0);
@@ -25,6 +29,10 @@ int main(int argc, char **argv) {
 #endif
     assert(setlocale(LC_CTYPE, "C"));
     na_init();
+    if (argc == 2 && !strcmp(argv[1], "invalid-task-entry")) {
+        na_await(na_spawn(na_int(7)));
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "invalid-initial-field")) {
         const uint64_t refs[] = {UINT64_MAX, 0};
         const NaType type = {"ScalarAt64", 65, refs};
@@ -39,6 +47,14 @@ int main(int argc, char **argv) {
     NaValue root[67] = {0};
     const uint64_t bitmap[] = {0x7f, 2};
     na_enter(&frame, root, 67, bitmap);
+    root[0] = na_spawn(na_nil());
+    for (unsigned i = 0; i < 3; i++) {
+        na_collect(i == 2);
+        assert(na_await(root[0]).tag == NA_NIL);
+    }
+    root[0] = na_nil();
+    na_collect(true);
+    assert(na_stats().objects == 0 && na_stats().bytes == 0);
     const NaMethod vtable[] = {first_field};
     root[0] = na_object(vtable, 1, 2);
     root[65] = na_string("앵무새", 9);
@@ -373,6 +389,42 @@ int main(int argc, char **argv) {
         assert(na_stats().bytes == 0);
     }
 
+    // Measure the first reserved capacity at the next growth, independently of the growth policy.
+    root[0] = na_array(NULL, 0);
+    size_t empty_bytes = na_stats().bytes;
+    na_append(root[0], na_nil());
+    size_t backing_bytes = na_stats().bytes - empty_bytes;
+    for (size_t used = 1; na_stats().bytes == empty_bytes + backing_bytes; used++) {
+        assert(used <= backing_bytes);
+        na_append(root[0], na_nil());
+    }
+    size_t first_capacity = (size_t)na_length(root[0]).as.i - 1;
+    assert(backing_bytes == first_capacity * (sizeof(root[0].as) + sizeof(uint8_t)));
+    root[0] = na_nil();
+    na_collect(true);
+
+    // During MARK the new slice is already black. It must publish the old object's only reference.
+    NaValue values[] = {na_nil(), na_bool(true), na_int(INT64_MIN), na_float(-0.0), na_object(NULL, 0, 1)};
+    na_set_field(values[4], 0, na_int(789));
+    NaValue source = na_array(values, 5);
+    na_request_major();
+    root[0] = na_array_slice(source, 0, 5);
+    na_collect(false);
+    assert(na_stats().objects == 2 && na_field(values[4], 0).as.i == 789);
+    for (int pass = 0; pass < 3; pass++) na_extend(root[0], root[0]);
+    root[1] = na_spread_arguments(root[0], 3, true);
+    assert(na_length(root[1]).as.i == 37);
+    for (int64_t i = 0; i < 37; i++) {
+        NaValue expected = values[(i + 3) % 5], actual = na_typed_array_at(root[1], na_int(i));
+        assert(actual.tag == expected.tag);
+        if (actual.tag == NA_FLOAT) assert(actual.as.f == 0.0 && signbit(actual.as.f));
+        else if (actual.tag == NA_REF) assert(actual.as.p == expected.as.p);
+        else assert(na_equal(actual, expected));
+    }
+    root[0] = root[1] = na_nil();
+    na_collect(true);
+    assert(na_stats().bytes == 0);
+
     // A mature array can retain a young edge before it grows enough to need cards.
     root[0] = na_array(NULL, 0);
     root[1] = na_range(na_int(7), na_int(9), true);
@@ -510,13 +562,31 @@ int main(int argc, char **argv) {
 
     // Compiler-owned callers may be skipped only while suspended. Runtime
     // clients may retain aliases to arbitrary root slots in older raw frames.
-    enum { STACK_ROOTS = 1024 };
+    enum { STACK_ROOTS = 4096 };
     NaValue *frozen = calloc(STACK_ROOTS, sizeof *frozen);
     NaValue *shared = calloc(STACK_ROOTS, sizeof *shared);
     assert(frozen && shared);
     NaFrame raw_frame;
     NaLocalFrame caller, callee;
     na_enter(&raw_frame, shared, STACK_ROOTS, NULL);
+    // Snapshot dense runs from three small object layouts, then replace one original C root.
+    for (size_t i = 0; i < STACK_ROOTS; i++) {
+        shared[i] = na_object(NULL, 0, 1 + (i / 64) % 3);
+        na_set_field(shared[i], 0, na_int((int64_t)i));
+    }
+    NaValue replacement = na_object(NULL, 0, 1);
+    na_set_field(replacement, 0, na_int(-1));
+    size_t dense_cycle = na_stats().major_cycles;
+    na_request_major();
+    shared[STACK_ROOTS / 2] = replacement;
+    while (na_stats().major_cycles == dense_cycle) { na_safepoint(); sched_yield(); }
+    assert(na_stats().objects == STACK_ROOTS + 1);
+    for (size_t i = 0; i < STACK_ROOTS; i++)
+        assert(na_field(shared[i], 0).as.i == (i == STACK_ROOTS / 2 ? -1 : (int64_t)i));
+    memset(shared, 0, STACK_ROOTS * sizeof *shared);
+    na_collect(true);
+    assert(na_stats().bytes == 0);
+
     // During an async-to-sync handoff the only surviving root moves into a raw frame.
     // The explicit major cycle must also discard every reference from the previous snapshot.
     for (int pass = 0; pass < 3; pass++) {

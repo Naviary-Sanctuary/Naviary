@@ -14,3 +14,9 @@ async requires a call, found "}"	async requires a call	func f(n:int)->int{n}func
 expected Task<string>, found Task<int>	expected Task<string>, found Task<int>	func f()->int{1}func main(){let t=async f();let other:Task<string>=t}
 expected int, found Task<int>	expected int, found Task<int>	func f()->int{1}func main(){let t=async f();let n:int=t}
 async requires a call, found "}"	async requires a call	func f()->int{1}func main(){let t=async f();let n=async t}
+async requires a call	async requires a call	class Bird(label:string){}func f(b:Bird?){let t=async b?.label}func main(){}
+optional access requires an optional receiver	optional access requires an optional receiver	class Bird(){func age()->int{5}}func f(b:Bird?){if b!=nil{let t=async b?.age()}}func main(){}
+expected int, found string	expected int, found string	class Bird(){func age(n:int)->int{n}}func f(b:Bird?){let t=async b?.age("bad")}func main(){}
+expected Task<int>, found Task<int?>	expected Task<int>, found Task<int?>	class Bird(){func age()->int{5}}func f(b:Bird?){let t:Task<int>=async b?.age()}func main(){}
+cannot print void	invalid builtin arguments	class Bird(){func act(){}}func f(b:Bird?){let t=async b?.act();print(t.await())}func main(){}
+incompatible types void and nil	void cannot be passed as an argument	class Bird(){func act(){}}func accept<T>(n:T)->int{0}func f(b:Bird?){let t=async accept(b?.act())}func main(){}

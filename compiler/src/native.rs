@@ -231,9 +231,21 @@ impl Native {
             writeln!(native.metadata, "{{&type{i},\"{bytes}\",{}}},", tag.len()).unwrap();
         }
         native.metadata.push_str("};\n");
+        let owned_string_exports: BTreeSet<_> = ast
+            .functions
+            .iter()
+            .filter(|f| f.body.is_some() && f.result.c_type() == Some("const char *"))
+            .filter_map(|f| ast.foreign.get(&f.name))
+            .collect();
         ast.functions.iter().enumerate().for_each(|(i, f)| {
             if let Some(symbol) = ast.foreign.get(&f.name) {
-                f.emit_foreign(&mut native.program, i, symbol, ast.library);
+                f.emit_foreign(
+                    &mut native.program,
+                    i,
+                    symbol,
+                    ast.library,
+                    owned_string_exports.contains(symbol),
+                );
                 if f.body.is_none() {
                     return;
                 }
@@ -935,12 +947,12 @@ impl<'a> Frame<'a> {
     fn emit_value(&mut self, e: &Expr, left: Option<(Slot, usize)>) -> Slot {
         let ty = self.syms.ir.ty(e);
         let root = ty.contains_reference();
-        let (e, launching) = match &e.kind {
-            ExprKind::Launch(call) => (call.as_ref(), true),
-            _ => (e, false),
+        let (e, launching, optional_task) = match &e.kind {
+            ExprKind::Launch(call, receiver) => (call.as_ref(), true, receiver.as_deref()),
+            _ => (e, false, None),
         };
         let value = match &e.kind {
-            ExprKind::Launch(_) => unreachable!("launch requires a call"),
+            ExprKind::Launch(..) => unreachable!("launch requires a call"),
             ExprKind::Int(v) => format!("na_int((int64_t){}ull)", *v as u64),
             ExprKind::Float(v) => format!("na_float({v:e})"),
             ExprKind::Bool(v) => format!("na_bool({v})"),
@@ -1361,7 +1373,11 @@ impl<'a> Frame<'a> {
                 let call = self.syms.ir.call(e);
                 let piped =
                     matches!(e.kind, ExprKind::PipeCall(..)).then(|| self.expr(&arguments[0].1));
-                let guarded = if let ExprKind::PipeCall(_, _, _, Some(binding)) = &e.kind {
+                let binding = match &e.kind {
+                    ExprKind::PipeCall(_, _, _, receiver) => receiver.as_deref(),
+                    _ => optional_task,
+                };
+                let guarded = if let Some(binding) = binding {
                     let receiver = self.expr(binding.value.as_ref().unwrap());
                     let result = self.store("na_nil()".into(), root);
                     self.locals.insert(binding.name.clone(), receiver);
@@ -1539,7 +1555,11 @@ impl<'a> Frame<'a> {
                 if let Some((binding, result, branch)) = guarded {
                     writeln!(self.code, "{result}={dispatched};").unwrap();
                     self.release(branch, None);
-                    self.code.push_str("}\n");
+                    if optional_task.is_some() {
+                        writeln!(self.code, "}} else {{ {result}=na_spawn(na_nil()); }}").unwrap();
+                    } else {
+                        self.code.push_str("}\n");
+                    }
                     self.locals.remove(&binding.name);
                     return result;
                 }

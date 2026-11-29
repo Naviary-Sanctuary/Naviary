@@ -54,10 +54,52 @@ func main() {
     let served=0
     for t in waiting {if t.await()=="shared" {served+=1}}
     print(served);print(shared.await().label)
+
+    const candidates:Feeder?[]=[nil,Feeder("🦜",(i:int)=>i+1)]
+    for bird in candidates {
+        const gate=Gate(false)
+        let trace=""
+        let n=7
+        const rest=[2,3]
+        const meal=async {trace+="R";bird}?.feed(gate,{trace+="A";n},...rest)
+        n=90; rest[0]=100
+        print(trace)
+        gate.open=true
+        print(meal.await());print(meal.await())
+        const observed:Task<void>=async bird?.touch(state)
+        observed.await();observed.await()
+        const empty:Task<int?>=async bird?.maybe(nil)
+        print(empty.await())
+        print((async bird?.cb(5)).await())
+        print((async bird?.id<int>(11)).await())
+        print((async bird?.id(false)).await())
+        print((async bird?.maybe(0)).await())
+        const wide:Task<i64?>=async bird?.count()
+        const measured:Task<f64?>=async bird?.count()
+        print(wide.await());print(measured.await());print(Feeder.nextCount(bird,true).await());print(Feeder.nextCount(bird,false).await())
+        print((async bird?.id(bird)?.maybe(3)).await())
+    }
+    print(state.body)
 }
 
 class Gate(mut open:bool){}
 func release(gate:Gate)->Bird {
     while !gate.open {}
     Bird("shared")
+}
+
+class Feeder(label:string,cb:func(int)->int){
+    func feed(g:Gate,n:int,...more:int)->string {
+        while !g.open {}
+        this.label+":"+toString(n+more.sum())
+    }
+    static func nextCount(bird:Feeder?,nested:bool)->Task<i64?>{
+        async bird?.id("unused")
+        if nested {return async bird?.id(bird?.count())}
+        async bird?.id(bird)?.count()
+    }
+    func count()->i32{7}
+    func touch(state:State){state.body+=1}
+    func maybe(n:int?)->int?{n}
+    func id<T>(v:T)->T{v}
 }

@@ -2385,12 +2385,42 @@ impl<'a> Checker<'a> {
             }
             Block(b) => self.block(b, scope, hint),
             Match(value, arms) => self.match_expr(value, arms, scope, hint),
-            Launch(call) => {
+            Launch(call, receiver) => {
                 let expected = match hint {
                     Some(Type::Named(n, ts)) if n == "Task" => ts.first(),
                     _ => None,
                 };
-                let result = self.expression(call, scope, expected)?;
+                let result = if let Some(receiver) = receiver {
+                    let mut present = scope.clone();
+                    let ty = self.binding(receiver, &mut present, false)?;
+                    if !matches!(ty, Type::Optional(_)) {
+                        return Err("optional access requires an optional receiver".into());
+                    }
+                    scope
+                        .initialized_fields
+                        .clone_from(&present.initialized_fields);
+                    scope.non_nil.clone_from(&present.non_nil);
+                    scope.branch_non_nil.clone_from(&present.branch_non_nil);
+                    let id = receiver.as_ref() as *const _ as usize;
+                    present.non_nil.insert(id);
+                    present.branch_non_nil.insert(id);
+                    let value_hint = match expected {
+                        Some(Type::Optional(inner)) => Some(inner.as_ref()),
+                        _ => expected,
+                    };
+                    let result = self.expression(call, &mut present, value_hint)?;
+                    scope.non_nil.retain(|id| present.non_nil.contains(id));
+                    scope
+                        .branch_non_nil
+                        .retain(|id| present.branch_non_nil.contains(id));
+                    if result.is("void") {
+                        result
+                    } else {
+                        self.common(&result, &Type::named("nil"), scope)?
+                    }
+                } else {
+                    self.expression(call, scope, expected)?
+                };
                 Ok(Type::Named("Task".into(), vec![result]))
             }
             Try(value) => {
