@@ -12,3 +12,21 @@ cannot infer value type	optional access requires an optional receiver	func main(
 has no method	unknown variable )	func main(){let n:int?;print(n?.trim())}
 expected int, found string	expected int, found string	func main(){let n:string?;print(n?.at("bad"))}
 expected i8, found i16	expected i8, found i16	func main(){let n:i8?;let m:i16=128;let z:i8=n??m;print(z)}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=3;if n!=nil {if true{n=nil};print(n+1)}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=3;if n!=nil {{let n:int?;print(n+1)}}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=3;if n!=nil{}else{print(n+1)}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=3;if (n!=nil)&&true {print(n+1)}}
+left operand of ?? must be optional	left operand of ?? must be optional	func main(){let n:int?=3;if nil!=n {print(n??4)}}
+operator '!=' does not accept	optional access requires an optional receiver	class Bird(name:string){} func main(){let n:Bird?=Bird("x");if n!=nil{print(n?.name)}}
+operator '+' does not accept int? and int	expected $number, found int?	const n:int?=nil func main(){if n!=nil {print(n+1)}}
+incompatible types void and nil	incompatible types void and nil	class Bird{func quiet(){}} func main(){let b:Bird?;let value={{b?.quiet()}};print(value)}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?=1;if x!=nil{let i=0;while i<2{print(x+1);x=nil;i+=1}}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?=1;let y:int?=2;if x!=nil{if y!=nil{for i in 0..2{print(x+1);x=y;y=nil}}}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?=1;if x!=nil{loop{print(x+1);x=nil;continue}}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?=2;if x!=nil{while x+1>1{x=nil}}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?=1;while x!=nil{x=nil;print(x+1)}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?=1;if x!=nil{for i in 0..2{if i==1{x=nil;break}else{print(x+1);continue}};print(x+1)}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?=1;if x!=nil{for i in 0..2{if i==0{x=nil;continue};print(x+1)}}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?;while x==nil{break};print(x+1)}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?;while x==nil{x=3};x=nil;print(x+1)}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=2;while n!=nil {let values=[n];print(values[0]+1);n=nil}}

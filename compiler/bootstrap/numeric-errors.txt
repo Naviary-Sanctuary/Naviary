@@ -1,0 +1,40 @@
+integer literal exceeds	integer literal out of range for i8	func main(){let n:i8=0x80}
+integer literal exceeds	integer literal out of range for i16	func main(){let k:i16=-0o100001}
+invalid integer or value outside int range, found "0x8000000000000000"	integer literal out of range	func main(){let x:i64=0x8000000000000000}
+invalid integer or value outside int range, found "0x8000000000000001"	integer literal out of range	func main(){let x:i64=-0x8000000000000001}
+invalid integer or value outside int range, found "0x_"	invalid integer or value outside int range	func main(){print(0x_)}
+invalid integer or value outside int range, found "0b102"	invalid integer or value outside int range	func main(){print(0b102)}
+invalid integer or value outside int range, found "0o8"	invalid integer or value outside int range	func main(){print(0o8)}
+expected Range<	expected Range<i8>, found Range<int>	func main(){let x:Range<i8>=0..2;print(x)}
+Range requires a signed integer element type	Range requires a signed integer element type	func main(){let x:Range<bool>=0..2;print(x)}
+operator '..' does not accept bool and int	expected $integer, found bool	func main(){for n in false..2{print(n)}}
+assignment requires a mutable variable, field, or index	assignment requires a mutable variable or array index	func main(){for n in 0..2{n+=1}}
+cannot iterate string	cannot iterate string	func main(){for x in "Rio"{print(x)}}
+Range<int> is not indexable	expected a typed array, found Range<int>	func main(){let a=1..3;print(a[1])}
+invalid float or value outside float range, found "1e309"	invalid float or value outside float range	func main(){print(1e309)}
+invalid float or value outside float range, found "1.799e308"	invalid float or value outside float range	func main(){print(-1.799e308)}
+invalid float or value outside float range, found "1e"	invalid float or value outside float range	func main(){print(1e)}
+invalid float or value outside float range, found "1.2e+"	invalid float or value outside float range	func main(){print(1.2e+)}
+invalid float or value outside float range, found "3e-_"	invalid float or value outside float range	func main(){print(3e-_)}
+function main: int has no field '_2'	expected (, found )	func main(){print(1._2)}
+expected expression, found "."	unknown variable .	func main(){print(.5)}
+function main: undefined variable 'NaN'	unknown variable NaN	func main(){print(NaN)}
+function main: undefined variable 'inf'	unknown variable inf	func main(){print(inf)}
+function main: expected f32, found float	expected f32, found float	func main(){let v: float=1; let k:f32=v}
+function main: expected int, found float	expected int, found float	func main(){let i:int=1.5}
+function main: expected i16, found float	expected i16, found float	func main(){let v:float=1;let i:i16=v}
+function main: operator '%' does not accept float and int	expected $integer, found float	func main(){print(1.0 % 1)}
+function main: operator '&' does not accept int and float	expected $integer, found float	func main(){print(1 & 1.0)}
+function main: operator '|' does not accept float and int	expected $integer, found float	func main(){print(1.0 | 1)}
+function main: operator '^' does not accept float and float	expected $integer, found float	func main(){print(1.0 ^ 2.0)}
+function main: operator '<<' does not accept int and float	expected $integer, found float	func main(){print(1 << 1.0)}
+function main: operator '>>>' does not accept float and int	expected $integer, found float	func main(){print(1.0 >>> 2)}
+function main: invalid unary operator '~' for float	expected $integer, found float	func main(){print(~1.0)}
+function main: Range requires a signed integer element type	Range requires a signed integer element type	func main(){let x:Range<f32> = 0..3}
+function main: operator '..=' does not accept float and float	expected $integer, found float	func main(){print(0.0 ..= 2.0)}
+function main: expected int, found float	expected int, found float	func main(){let a=[1];print(a[0.0])}
+function main: cannot cast bool to f32	expected $number, found bool	func main(){print(true as f32)}
+function main: cannot cast float to bool	expected $number, found bool	func main(){print(1.0 as bool)}
+function main: expected float, found bool	expected float, found bool	func main(){let a:float[]=[true]}
+function main: operator '%' does not accept f32 and f32	expected $integer, found f32	func main(){let v:f32=0.0; v %= 1}
+function main: expected f32, found float	expected f32, found float	func main(){let f:f32=0.0;let d:float=1; f += d}

@@ -1,0 +1,81 @@
+extern func fabsf(value: f32) -> f32
+extern func copysign(value: float, sign: f64) -> f64
+extern func ldexpf(value: f32, exponent: i32) -> f32
+
+const pi = 3.14
+const quantum: f32 = +1.1920928955078125e-7
+
+class Scale(mut grams: f32, mut offset: f64, samples: f32[], label: string) {
+    func widened() -> f64 { this.grams + 1.0 }
+}
+
+func next(x: f32) -> float { x + 1.0 }
+func rounded(x: i64) -> f32 { x }
+func widen(x: f32?) -> f64? { x }
+func roundedInt(x: i8) -> float { x + 1 }
+
+func main() {
+    print(pi == 3.14)
+    print(1_2.5_0E-0_1 == 1.25)
+    print(1e+2 == 1_0_0)
+    print(0xFE + 2)
+    const mantissa: f32 = 16_777_216
+    print(next(mantissa) == 16_777_216.0)
+    print(next(16_777_217.0) == 16_777_216.0)
+    const tiny: f32 = -1e-9999
+    print(copysign(1, tiny))
+    print(rounded(16_777_219) == 16_777_220.0)
+    print(roundedInt(127))
+    print(fabsf(-1.25))
+    print(ldexpf(1.25, 3))
+    const bird = Scale(mantissa, 3, [16_777_217.0], "Rio")
+    bird.grams += 1.0
+    bird.offset = rounded(16_777_217)
+    bird.samples.append(16_777_219)
+    bird.samples[0] += 1.0
+    print(bird.widened())
+    print(bird.offset + 0.5)
+    print(bird.samples[1])
+    print(bird.label)
+    print(widen(nil) ?? -1.5)
+    print(widen(mantissa) ?? -1.5)
+    print(widen(nil) as f32? ?? 2.5)
+    print(nil as f64? ?? 3.5)
+    print(widen(mantissa) as i64)
+    print(widen(mantissa) as f32)
+    print((1 as f32?) as f64)
+    print(2.0 ** -2)
+    print(-(-1.5))
+    print(+3.0 as int)
+    print(-3.99 as i8)
+    const exact: i64 = 9007199254740993
+    print(exact > 9007199254740992.0)
+    print(9007199254740992.0 != exact)
+    let infinity: f32 = 3.5e38
+    const ceiling: f64 = 1e100
+    print(infinity > ceiling)
+    const nan = 0.0 / 0.0
+    print(nan != nan)
+    print(!(nan < 1))
+    print(5e-324 > 0.0)
+    print(2e-324 == 0.0)
+    print(2.4703282292062327e-324 == 0.0)
+    print(1.7976931348623157e308 < infinity)
+    const points = [1, 2.75]
+    print(points[0] / 2)
+    let diameter: int? = 3
+    print((diameter ?? 1.5) / 2)
+    print(mantissa + 1.0 == mantissa)
+    print(mantissa + -1.0 == 16777215.0)
+    print((if true {3} else {1.5}) / 2)
+    print(quantum)
+    for n in 1..3 { print(n) }
+    let sample: f32? = 1
+    if sample == nil {return}
+    let fromBlock = {sample}
+    let fromBranches = if true {sample} else {sample}
+    fromBlock = nil
+    fromBranches = nil
+    print(fromBlock ?? 3.25)
+    print(fromBranches ?? 4.5)
+}

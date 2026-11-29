@@ -325,6 +325,10 @@ __attribute__((destructor)) static void na_embedding_stop(void) {{
             native.program.push_str("na_leave(&frame); na_shutdown(); return status.tag==NA_BOOL ? !status.as.i : status.tag==NA_INT ? status.as.i!=0 : 0; }\n");
         }
         symbols.emit_parameter_tests(&mut native.program);
+        if !ast.library && symbols.task_count.get() == 0 {
+            // Standalone synchronous programs usually have no scheduler work at a poll.
+            native.program.insert_str(0, "#ifdef NA_SAFEPOINT_PENDING\n#define na_safepoint() do { if (NA_SAFEPOINT_PENDING) (na_safepoint)(); } while (0)\n#endif\n");
+        }
         native
     }
 }

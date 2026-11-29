@@ -8,7 +8,35 @@ func answer() -> i32 {42}
 func flock() -> i32[] {[1, -2]}
 func echo(value: i32) -> i32 {return value}
 
+func grade(high: bool) -> i8 {
+    if {high} {127} else if false {7} else {1}
+}
 func main() {
+    let gradeValue = grade(true)
+    print(gradeValue + 1)
+    let points = if grade(false) == 1 {13} else {27}
+    print(points)
+    let missing: int? = if points > 0 {nil} else {points}
+    print(missing ?? 3)
+    const minimum: i64 = -0x8000_0000_0000_0000
+    print(minimum)
+    let a: i8 = 0b0111_1110
+    let b: i8 = 0o177
+    let band: Range<i8> = a..=b
+    for count in band {print(count + 1)}
+    let visits = [0]
+    for n in visits {
+        if n < 3 {visits.append(n + 1)}
+        if n == 0 {continue}
+        print(n)
+    }
+    let repeats = 0
+    loop {
+        repeats += 1
+        if repeats == 3 {break}
+        for n in 2..2 {print(n)}
+    }
+    print(repeats)
     print(bandMatrix[1][0])
     print(optionalBands[0]==nil)
 

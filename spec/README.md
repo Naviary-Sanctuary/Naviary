@@ -157,6 +157,8 @@ let length = user?.name?.length()
 let value = nothing ?? 0 // nothing is nil, so value is 0
 ```
 
+Testing a local optional against `nil` narrows its type in the branch where it has a value. A `while x != nil` condition tests the binding again before each iteration. Inside a loop, an earlier guard remains valid across an iteration only when every path returning to the loop preserves the non-nil value. A nullable assignment on a path that breaks out of the loop can affect uses after the loop. A fact derived from a loop guard or a branch that exits early lets an expression use the present value. An unannotated copy of the binding still infers its declared optional type, and the binding continues to accept optional access and coalescing. A mutable binding shared with a closure requires a fresh value whose type can be checked independently.
+
 ### Variables
 
 ```

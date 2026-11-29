@@ -112,3 +112,119 @@ fn rejects_incompatible_callbacks_and_illegal_function_values() {
         assert!(!out.status.success(), "unexpectedly accepted {body}");
     }
 }
+
+#[test]
+fn optional_narrowing_checks_reachable_loop_edges() {
+    let dir = BuildDir::create(&env::temp_dir()).unwrap();
+    let path = dir.path().join("loop.navi");
+    for body in [
+        "while i<2 {print(x+1);x=nil;i+=1}",
+        "while x+1>0 {x=nil}",
+        "for j in 0..2 {print(x+1);x=maybe()}",
+        "loop {print(x+1);x=nil;continue}",
+        "for j in 0..2 {print(x+1);if i==0{x=nil;continue};break}",
+        "for j in 0..2 {print(x+1);loop{x=nil;break}}",
+        "for j in 0..2 {print(x+1);x=nil;let x=1;print(x)}",
+        "for j in 0..2 {x=nil;break};print(x+1)",
+        "for j in 0..2 {print(x+1);match j{0=>{x=nil;continue},_=>{break}}}",
+        "let y:int?=1;if y!=nil {for j in 0..3 {print(x+1);x=y;y=nil}}",
+        "let clear:func()=()=>{};for j in 0..2 {if x!=nil {clear();print(x+1)};clear=()=>{x=nil}}",
+        "x=nil;true||{x=2;true};print(x+1)",
+    ] {
+        fs::write(
+            &path,
+            format!(
+                "func maybe()->int?{{nil}} func main(){{let x:int?=1;let i=0;if x!=nil{{{body}}}}}"
+            ),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_naviary"))
+            .arg("check")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success()
+                && String::from_utf8_lossy(&out.stderr)
+                    .contains("operator '+' does not accept int? and int"),
+            "{body}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    for (body, diagnostic) in [
+        (
+            "for j in 0..2 {print(x??0)}",
+            "left operand of ?? must be optional",
+        ),
+        (
+            "for j in 0..2 {if x!=nil{print(x)}}",
+            "operator '!=' does not accept int and nil",
+        ),
+        ("for j in 0..2 {let y=x;y=nil}", "expected int, found nil"),
+    ] {
+        fs::write(
+            &path,
+            format!("func main(){{let x:int?=1;if x!=nil{{{body}}}}}"),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_naviary"))
+            .arg("check")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+            "{body}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    fs::write(
+        &path,
+        r#"
+        class Bird(n:int) {}
+        func id<T>(x:T)->T { x }
+        func visit(stop:bool) {
+            let x:int?=1; let i=0
+            if x!=nil {
+                for j in 0..2 {print(x+1); x=j+2}
+                while i<2 {print(x+1); if stop{x=nil;return}; i+=1}
+                for x in 5..6 {print(x+1)}
+                loop {let x:int?=nil;break}
+                for j in 0..2 {print(x+1);if j==0{x=nil;break}}
+                for j in 0..2 {if nil==x {continue}; print(x+1)}
+            }
+        }
+        func main() {
+            visit(false); visit(true)
+            let bird:Bird?=Bird(11)
+            while bird!=nil {
+                print(bird.n); print(bird?.n??0); print((bird??Bird(0)).n)
+                let alias=bird; alias=nil; print(alias==nil)
+                let birds=[bird]; birds[0]=nil; print(birds[0]==nil)
+                let inferred=id(bird); inferred=nil; print(inferred==nil)
+                match bird {nil=>print(0), v=>print((v??Bird(0)).n)}
+                bird=nil
+            }
+            let x:int?=3; if x!=nil {
+                while x!=nil {print(x+1);x=nil}
+                x=7; loop {if x==nil{break};print(x+1);x=nil;continue}
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_naviary"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "2\n3\n4\n4\n6\n4\n2\n3\n4\n11\n11\n11\ntrue\ntrue\ntrue\n11\n4\n8\n"
+    );
+}

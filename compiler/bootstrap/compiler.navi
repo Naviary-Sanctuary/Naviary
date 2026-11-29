@@ -16,6 +16,16 @@ const anglePosition: int[] = [-1]
 const angleRemainder: string[] = [""]
 const locals: string[][] = []
 const active: int[] = [0]
+// The fifth binding entry records an explicit if guard or a derived fact at a control-flow join.
+// Derived facts retain explicit optional operations on the original binding.
+const hasOptionals: bool[] = [false]
+const checkingLoopWrites: bool[] = [false]
+const reachable: bool[] = [true]
+// Break and continue join different successors of the same loop.
+const loopBindings: string[][][] = []
+const continuedNil: bool[][] = []
+const exitedNil: bool[][] = []
+const reachableBreak: bool[] = []
 const globals: string[][] = []
 const functions: string[][] = []
 // Nominal types use module-independent symbols. Fields and method slots are keyed by symbol and name.
@@ -28,6 +38,10 @@ const mismatch: bool[] = [false]
 const missingFields: string[] = []
 const missingCount: int[] = [0]
 const constructing: string[] = [""]
+const enclosingResult: string[] = ["void"]
+const emptyRow: string[] = []
+const noBindings: string[][] = []
+const noWrites: bool[] = []
 const parameterModes: string[] = []
 const mutableParameters: string[][] = []
 const enclosing: string[] = [""]
@@ -45,11 +59,13 @@ const libraryCalls: string[][] = [
     ["std.strings.split","string[]","string","string"], ["std.strings.length","int","string"],
     ["std.strings.join","string","string[]","string"]
 ]
-const integers: string[][] = [
+// A negative width selects a floating-point conversion in the runtime.
+const numbers: string[][] = [
     ["i8","1","8","127","128","int8_t"],
     ["i16","2","16","32767","32768","int16_t"],
     ["i32","3","32","2147483647","2147483648","int32_t"],
-    ["i64","4","64","9223372036854775807","9223372036854775808","int64_t"]
+    ["i64","4","64","9223372036854775807","9223372036854775808","int64_t"],
+    ["f32","5","-32","","","float"], ["float","6","-64","","","double"]
 ]
 
 func peek() -> string {
@@ -79,21 +95,29 @@ func identifier() -> string {
 }
 func readType() -> string {
     let t = identifier()
-    if t == "Result" {
-        need("<")
-        const ok = readType()
-        need(",")
-        const error = readType()
-        const closing = peek()
-        if closing.length() > 1 && closing.at(0) == ">" {
-            let rest = ""
-            let i = 1
-            while i < closing.length() {rest = rest + closing.at(i); i = i + 1}
-            anglePosition[0] = cursor[0]
-            angleRemainder[0] = rest
-        } else {need(">")}
-        t = "Result<" + ok + "," + error + ">"
-    } else if find(integers,integers.length(),t).length() == 0 && t != "bool" && t != "string" && t != "void" {
+    if t == "f64" {t = "float"}
+    if t == "Result" || t == "Range" {
+        if t == "Range" && peek() != "<" {t = "Range<int>"}
+        else {
+            need("<")
+            const first = readType()
+            if t == "Result" {
+                need(",")
+                t = "Result<" + first + "," + readType() + ">"
+            } else {
+                if first == "f32" || first == "float" || find(numbers,numbers.length(),first).length() == 0 {panic("Range requires a signed integer element type")}
+                t = "Range<" + first + ">"
+            }
+            const closing = peek()
+            if closing.length() > 1 && closing.at(0) == ">" {
+                let rest = ""
+                let i = 1
+                while i < closing.length() {rest = rest + closing.at(i); i = i + 1}
+                anglePosition[0] = cursor[0]
+                angleRemainder[0] = rest
+            } else {need(">")}
+        }
+    } else if find(numbers,numbers.length(),t).length() == 0 && t != "bool" && t != "string" && t != "void" {
         while take(".") {t = t + "." + identifier()}
         if checking[0] {
             let symbol = find(scope,scope.length(),current[0]+"."+t)
@@ -197,9 +221,9 @@ func skipInitializer() {
             need("]")
         }
     } else {
-        const negative = take("-")
+        const signed = take("-") || take("+")
         const t = consume()
-        if !"0123456789".contains(t.at(0)) && (negative || t != "true" && t != "false" && t != "nil" && t.at(0) != "\"") {
+        if !"0123456789".contains(t.at(0)) && (signed || t != "true" && t != "false" && t != "nil" && t.at(0) != "\"") {
             panic("global initializer requires literal values")
         }
     }
@@ -400,10 +424,10 @@ func compatible(expected: string, actual: string, mode: string) -> string {
     }
     if mode == "array" && expected == "nil" && actual != "void" {return actual+"?"}
     if (mode == "array" || mode == "coalesce") && actual == "nil" && expected != "void" {return expected+"?"}
-    const from = find(integers,integers.length(),actual)
+    const from = find(numbers,numbers.length(),actual)
     if from.length() > 0 {
-        if expected == "$integer" {return actual}
-        const to = find(integers,integers.length(),expected)
+        if expected == "$number" || expected == "$integer" && actual != "f32" && actual != "float" {return actual}
+        const to = find(numbers,numbers.length(),expected)
         if to.length() > 0 {
             if to[1] >= from[1] {return expected}
             if common || mode == "$discard" {return actual}
@@ -435,8 +459,10 @@ func element(t: string) -> string {
 func temporary(code: string, ty: string) -> string[] {
     const slot = "r[" + toString(nextSlot[0]) + "]"
     nextSlot[0] = nextSlot[0] + 1
-    writeInstruction(slot + "=" + code + ";")
-    let value: string[] = [ty,slot,"","",""]
+    if ty == "f32" || ty == "f32?" {writeInstruction(slot + "=na_number_cast(" + code + ",-32);")}
+    else if ty == "float" || ty == "float?" {writeInstruction(slot + "=na_number_cast(" + code + ",-64);")}
+    else {writeInstruction(slot + "=" + code + ";")}
+    let value: string[] = [ty,slot,"","","",""]
     return value
 }
 func precedence(op: string) -> int {
@@ -449,6 +475,7 @@ func precedence(op: string) -> int {
     if op == "&" {return 9}
     if op == "==" || op == "!=" {return 10}
     if op == "<" || op == "<=" || op == ">" || op == ">=" {return 11}
+    if op == ".." || op == "..=" {return 12}
     if op == "<<" || op == ">>" || op == ">>>" {return 13}
     if op == "+" || op == "-" {return 14}
     if op == "*" || op == "/" || op == "%" {return 15}
@@ -619,6 +646,20 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
     let t = consume()
     const negative = t == "-" && "0123456789".contains(peek().at(0))
     if negative {t = consume()}
+    if t == "\{" || t == "if" {
+        const result = temporary("na_nil()","void")
+        result[4] = hint
+        if discard {result[3] = "$discard"}
+        let exits = false
+        if t == "if" {exits = conditional(enclosingResult[0],result)}
+        else {
+            cursor[0] = cursor[0]-1
+            exits = block(enclosingResult[0],false,result)
+        }
+        if exits {result[0] = "$never"}
+        if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {result[1] = temporary(result[1],result[0])[1]}
+        return result
+    }
     if t == "match" {
         const subject = expression(1, false, "", false)
         const ty = subject[0]
@@ -668,12 +709,20 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
             const arm = expression(1, false, hint, false)
             let mode = "common"
             if discard {mode = "$discard"}
+            if result[5] != "" || arm[5] != "" {
+                let previous = result[0]
+                if result[5] != "" {previous = result[5]}
+                let next = arm[0]
+                if arm[5] != "" {next = arm[5]}
+                result[5] = compatible(previous,next,mode)
+            }
             result[0] = compatible(result[0],arm[0],mode)
             writeInstruction(result[1] + "=" + arm[1] + ";\}")
             active[0] = start
             take(",")
         }
         if !ok || !err {panic("non-exhaustive Result match")}
+        if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {result[1] = temporary(result[1],result[0])[1]}
         return result
     }
     if t == "(" {
@@ -690,8 +739,10 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
             let done = false
             while !done {
                 const v = expression(1, false, expected, false)
-                if itemType == "" {itemType = v[0]}
-                else if expected == "" {itemType = compatible(itemType,v[0],"array")}
+                let item = v[0]
+                if expected == "" && v[5] != "" {item = v[5]}
+                if itemType == "" {itemType = item}
+                else if expected == "" {itemType = compatible(itemType,item,"array")}
                 else {compatible(expected,v[0],"")}
                 writeInstruction("na_append(" + value[1] + "," + v[1] + ");")
                 done = take("]")
@@ -707,10 +758,12 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
     }
     if t == "!" || t == "~" || t == "-" || t == "+" {
         const v = expression(17, false, "", false)
-        if t == "!" {compatible("bool",v[0],"")} else {compatible("$integer",v[0],"")}
+        if t == "!" {compatible("bool",v[0],"")}
+        else if t == "~" {compatible("$integer",v[0],"")}
+        else {compatible("$number",v[0],"")}
         let code = "na_unary(\"" + t + "\"," + v[1] + ")"
-        const width = find(integers,integers.length(),v[0])
-        if v[0] != "int" && width.length() > 0 && width[2] != "64" {code = "na_number_cast("+code+","+width[2]+")"}
+        const width = find(numbers,numbers.length(),v[0])
+        if v[0] != "int" && width.length() > 0 && width[1] < "4" {code = "na_number_cast("+code+","+width[2]+")"}
         const result = temporary(code,v[0])
         if v[0] == "int" {writeInstruction("if(sizeof(intptr_t)==4)"+result[1]+"=na_number_cast("+result[1]+",32);")}
         if t == "-" && v[2] == "integer" && (v[4] == "" || v[3] != "9223372036854775808") {
@@ -718,27 +771,123 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
             result[3] = v[3]
             if v[4] == "" {result[4] = "-"}
         }
+        if (t == "-" || t == "+") && v[2] == "float literal" {result[2] = "signed float literal"}
         return result
     }
-    if t == "nil" {return temporary("na_nil()","nil")}
+    if t == "nil" {
+        const value = temporary("na_nil()","nil")
+        value[2] = "nil literal"
+        return value
+    }
     if t == "$text" {
         need("(")
         return call("toString","interpolation","","")
     }
-    if t == "true" || t == "false" {return temporary("na_bool("+t+")","bool")}
+    if t == "true" || t == "false" {
+        const value = temporary("na_bool("+t+")","bool")
+        value[2] = t
+        return value
+    }
     if t.at(0) == "\"" {return temporary("na_string("+t+",sizeof("+t+")-1)","string")}
     if "0123456789".contains(t.at(0)) {
+        let radix = 10
+        if t.length() > 1 && t.at(0) == "0" {
+            const prefix = t.at(1)
+            if prefix == "x" {radix = 16}
+            if prefix == "o" {radix = 8}
+            if prefix == "b" {radix = 2}
+        }
         let i = 0
         let digits = ""
-        while i < t.length() {
-            const digit = t.at(i)
-            if !"0123456789".contains(digit) {panic("invalid decimal integer")}
-            if digits != "" || digit != "0" {digits = digits + digit}
-            i = i+1
+        if radix == 10 && (t.contains(".") || t.contains("e") || t.contains("E")) {
+            let fraction = false
+            let exponent = false
+            let down = false
+            let power = 0
+            let order = -1
+            let mantissa = ""
+            while i < t.length() {
+                const ch = t.at(i)
+                i += 1
+                if ch == "_" {continue}
+                digits = digits + ch
+                if ch == "." {fraction = true}
+                else if ch == "e" || ch == "E" {exponent = true}
+                else if exponent {
+                    if ch == "-" {down = true}
+                    else if ch != "+" && power < t.length()+400 {
+                        let digit = 0
+                        while "0123456789".at(digit) != ch {digit += 1}
+                        if power > (t.length()+400-digit)/10 {power = t.length()+400}
+                        else {power = power*10 + digit}
+                    }
+                } else {
+                    if !fraction {order += 1}
+                    if mantissa == "" && ch == "0" {order -= 1}
+                    else {mantissa = mantissa + ch}
+                }
+            }
+            if !"0123456789".contains(digits.at(digits.length()-1)) {panic("invalid float or value outside float range")}
+            if down {order -= power} else {order += power}
+            // IEEE binary64 rounds ties at max + half an ULP to infinity, and 2^-1075 to zero.
+            if mantissa != "" && (order == 308 || order == -324) {
+                let boundary = "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792"
+                if order < 0 {boundary = "24703282292062327208828439643411068618252990130716238221279284125033775363510437593264991818081799618989828234772285886546332835517796989819938739800539093906315035659515570226392290858392449105184435931802849936536152500319370457678249219365623669863658480757001585769269903706311928279558551332927834338409351978015531246597263579574622766465272827220056374006485499977096599470454020828166226237857393450736339007967761930577506740176324673600968951340535537458516661134223766678604162159680461914467291840300530057530849048765391711386591646239524912623653881879636239373280423891018672348497668235089863388587925628302755995657524455507255189313690836254779186948667994968324049705821028513185451396213837722826145437693412532098591327667236328125"}
+                let comparison = 0
+                i = 0
+                while comparison == 0 && (i < boundary.length() || i < mantissa.length()) {
+                    let a = "0"
+                    let b = "0"
+                    if i < mantissa.length() {a = mantissa.at(i)}
+                    if i < boundary.length() {b = boundary.at(i)}
+                    if a < b {comparison = -1}
+                    if a > b {comparison = 1}
+                    i += 1
+                }
+                if order == 308 && comparison >= 0 {order = 309}
+                if order == -324 && comparison <= 0 {order = -325}
+            }
+            if mantissa == "" || order < -324 {digits = "0.0"}
+            else if order > 308 {panic("invalid float or value outside float range")}
+            if negative {digits = "-" + digits}
+            const literal = temporary("na_float("+digits+")","")
+            literal[0] = "float"
+            literal[2] = "float literal"
+            if negative {literal[2] = "signed float literal"}
+            return literal
         }
-        if digits == "" {digits = "0"}
-        let bounds = integers[3]
-        if intIs32[0] && hint != "i64" {bounds = integers[2]}
+        if radix == 10 {
+            while i < t.length() {
+                const digit = t.at(i)
+                i += 1
+                if digit == "_" {continue}
+                if !"0123456789".contains(digit) {panic("invalid decimal integer")}
+                if digits != "" || digit != "0" {digits = digits + digit}
+            }
+            if digits == "" {digits = "0"}
+        } else {
+            i = 2
+            let seen = false
+            let magnitude: i64 = 0
+            const minimum: i64 = -9223372036854775808
+            while i < t.length() {
+                const digit = t.at(i).toLower()
+                i += 1
+                if digit == "_" {continue}
+                let value = 0
+                while value < radix && "0123456789abcdef".at(value) != digit {value += 1}
+                if value == radix {panic("invalid integer or value outside int range")}
+                // Accumulating below zero also represents the magnitude of INT64_MIN.
+                if magnitude < (minimum + value) / radix {panic("integer literal out of range")}
+                magnitude = magnitude * radix - value
+                seen = true
+            }
+            if !seen {panic("invalid integer or value outside int range")}
+            if magnitude == minimum {digits = "9223372036854775808"}
+            else {digits = toString(-magnitude)}
+        }
+        let bounds = numbers[3]
+        if intIs32[0] && hint != "i64" && hint != "f32" && hint != "float" {bounds = numbers[2]}
         let limit = bounds[3]
         let sign = ""
         if negative {sign = "-"; limit = bounds[4]}
@@ -793,9 +942,15 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
             i=i+1
         }
     }
-    const value = temporary(binding[2],binding[1])
+    let ty = binding[1]
+    if binding.length() > 4 && binding[4] != "" {ty = element(ty+"]")}
+    const value = temporary(binding[2],ty)
     value[2] = binding[3]
     value[3] = binding[2]
+    if binding.length() > 4 {
+        value[4] = t
+        if binding[4] == "derived" {value[5] = binding[1]}
+    }
     return value
 }
 
@@ -808,17 +963,37 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
         const token = peek()
         let end = cursor[0] + 1
         if token == "-" && "0123456789".contains(tokens[end].at(0)) {end = end + 1}
-        if token == "(" || token == "[" || token == "match" {
-            let depth = 1
-            if token == "match" {
-                while tokens[end] != "\{" && tokens[end] != "$end" {end = end + 1}
-                if tokens[end] == "\{" {end = end + 1}
-            }
-            while depth > 0 && tokens[end] != "$end" {
-                const t = tokens[end]
-                if t == "(" || t == "[" || t == "\{" {depth = depth + 1}
-                if t == ")" || t == "]" || t == "\}" {depth = depth - 1}
-                end = end + 1
+        if token == "(" || token == "[" || token == "\{" || token == "match" || token == "if" {
+            let conditions = 0
+            if token == "if" || token == "match" {conditions = 1} else {end -= 1}
+            let needsOperand = true
+            while tokens[end] != "$end" {
+                const opener = tokens[end]
+                end += 1
+                if opener != "(" && opener != "[" && opener != "\{" {
+                    if opener == "if" || opener == "match" {conditions += 1; needsOperand = true}
+                    else {needsOperand = precedence(opener) > 0 || opener == "!" || opener == "~" || opener == "as"}
+                    continue
+                }
+                let depth = 1
+                while depth > 0 && tokens[end] != "$end" {
+                    const t = tokens[end]
+                    if t == "(" || t == "[" || t == "\{" {depth += 1}
+                    if t == ")" || t == "]" || t == "\}" {depth -= 1}
+                    end += 1
+                }
+                if conditions == 0 {break}
+                if opener == "\{" && !needsOperand {
+                    if tokens[end] == "else" {
+                        end += 1
+                        if tokens[end] == "if" {end += 1; needsOperand = true; continue}
+                        if tokens[end] == "\{" {continue}
+                        break
+                    }
+                    conditions -= 1
+                    if conditions == 0 {break}
+                }
+                needsOperand = false
             }
         }
         if discard {while tokens[end] == ";" {end = end + 1}}
@@ -847,8 +1022,12 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             const method = identifier()
             let result: string[] = []
             if optional {
-                const ty = left[0]
-                if ty.length() < 2 || ty.at(ty.length()-1) != "?" {panic("optional access requires an optional receiver")}
+                let ty = left[0]
+                if left[5] != "" && (left[2] == "let" || left[2] == "const") {ty = left[5]}
+                if ty.length() < 2 || ty.at(ty.length()-1) != "?" {
+                    if !checkingLoopWrites[0] {panic("optional access requires an optional receiver")}
+                    ty = ty+"?"
+                }
                 // Keep the receiver rooted and emit argument evaluation inside its non-nil branch.
                 result = temporary("na_nil()", "")
                 writeInstruction("if("+left[1]+".tag!=NA_NIL)\{")
@@ -921,18 +1100,37 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             }
         } else if minimum <= 6 && take("as") {
             const dest = readType()
-            compatible("$integer",dest,"")
-            compatible("$integer",left[0],"")
-            const width = find(integers,integers.length(),dest)
-            if width[2] != "64" {left = temporary("na_number_cast("+left[1]+","+width[2]+")",dest)}
-            else {left[0]=dest; left[2]=""}
+            let target = dest
+            let source = left[0]
+            if dest.at(dest.length()-1) == "?" {target = element(dest+"]")}
+            if source.at(source.length()-1) == "?" {source = element(source+"]")}
+            compatible("$number",target,"")
+            if source != "nil" || target == dest {compatible("$number",source,"")}
+            const width = find(numbers,numbers.length(),target)
+            let value = left[1]
+            if left[0] != source && target == dest {value = "na_checked_cast("+value+","+value+".tag!=NA_NIL)"}
+            if target == "f32" || target == "float" {left = temporary(value,dest)}
+            else if width[2] != "64" || source == "f32" || source == "float" {left = temporary("na_number_cast("+value+","+width[2]+")",dest)}
+            else if value != left[1] {left = temporary(value,dest)}
+            else {left[0]=dest; left[2]=""; left[5]=""}
         } else if precedence(peek()) >= minimum {
             const op = consume()
-            if op == "??" {
+            if op == ".." || op == "..=" {
+                compatible("$integer",left[0],"")
+                const right = expression(precedence(op)+1,false,left[0],true)
+                compatible("$integer",right[0],"")
+                const item = compatible(left[0],right[0],"common")
+                left = temporary("na_range("+left[1]+","+right[1]+","+toString(op=="..=")+")","Range<"+item+">")
+            } else if op == "??" {
                 let inner = destination
                 if left[0] != "nil" {
-                    if left[0].length() < 2 || left[0].at(left[0].length()-1) != "?" {panic("left operand of ?? must be optional")}
-                    inner = element(left[0]+"]")
+                    let ty = left[0]
+                    if left[5] != "" && (left[2] == "let" || left[2] == "const") {ty = left[5]}
+                    if ty.at(ty.length()-1) == "?" {inner = element(ty+"]")}
+                    else {
+                        if !checkingLoopWrites[0] {panic("left operand of ?? must be optional")}
+                        inner = ty
+                    }
                 }
                 const result = temporary(left[1],inner)
                 writeInstruction("if("+result[1]+".tag==NA_NIL)\{")
@@ -941,6 +1139,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 else {result[0] = compatible(inner,right[0],"coalesce")}
                 writeInstruction(result[1]+"="+right[1]+";\}")
                 left = result
+                if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {left = temporary(result[1],result[0])}
             } else if op == "&&" || op == "||" {
                 compatible("bool",left[0],"")
                 const result = temporary(left[1],"bool")
@@ -955,7 +1154,13 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 let operation = op
                 let next = precedence(op) + 1
                 if assignment || op == "**" {next = next - 1}
-                let right = expression(next, false, left[0], !assignment)
+                let target = left[0]
+                let local = emptyRow
+                if op == "=" && left[2] == "let" && hasOptionals[0] {
+                    local = find(locals,active[0],left[4])
+                    target = local[1]
+                }
+                let right = expression(next, false, target, !assignment)
                 if assignment && op != "=" {
                     operation = ""
                     let i = 0
@@ -968,33 +1173,52 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                         compatible("$integer",left[0],"")
                         compatible("$integer",right[0],"")
                     } else {
-                        ty = compatible(left[0],right[0],"common")
+                        if !checkingLoopWrites[0] || (operation != "==" && operation != "!=") || (left[0] != "nil" && right[0] != "nil") {
+                            let lhs = left[0]
+                            let rhs = right[0]
+                            if operation == "==" || operation == "!=" {
+                                if right[2] == "nil literal" && left[5] != "" && (left[2] == "let" || left[2] == "const") {lhs = left[5]}
+                                if left[2] == "nil literal" && right[5] != "" && (right[2] == "let" || right[2] == "const") {rhs = right[5]}
+                            }
+                            ty = compatible(lhs,rhs,"common")
+                        }
                         if ty == "void" {panic("void operand")}
                         if operation == "==" || operation == "!=" {ty = "bool"}
                         else if operation == "<" || operation == "<=" || operation == ">" || operation == ">=" {
-                            if ty != "string" {compatible("$integer",ty,"")}
+                            if ty != "string" {compatible("$number",ty,"")}
                             ty = "bool"
-                        } else if operation != "+" || ty != "string" {compatible("$integer",ty,"")}
+                        } else if operation == "%" || operation == "&" || operation == "|" || operation == "^" {compatible("$integer",ty,"")}
+                        else if operation != "+" || ty != "string" {compatible("$number",ty,"")}
                     }
-                    const width = find(integers,integers.length(),ty)
+                    const width = find(numbers,numbers.length(),ty)
                     let code = "na_binary(\""+operation+"\","+left[1]+","+right[1]+")"
                     if shift {
                         let bits = width[2]
                         if ty == "int" {bits = "(unsigned)(sizeof(intptr_t)*8)"}
                         code = "na_shift_width(\""+operation+"\","+left[1]+","+right[1]+","+bits+")"
                     }
-                    if ty != "int" && width.length() > 0 && width[2] != "64" {code = "na_number_cast("+code+","+width[2]+")"}
+                    if ty != "int" && width.length() > 0 && width[1] < "4" {code = "na_number_cast("+code+","+width[2]+")"}
+                    let guarded = ""
+                    if operation == "==" || operation == "!=" {
+                        if right[2] == "nil literal" && (left[2] == "let" || left[2] == "const") {guarded = left[4]}
+                        if left[2] == "nil literal" && (right[2] == "let" || right[2] == "const") {guarded = right[4]}
+                    }
                     right = temporary(code,ty)
+                    if guarded != "" {right[2] = operation; right[3] = guarded}
                     if ty == "int" {writeInstruction("if(sizeof(intptr_t)==4)"+right[1]+"=na_number_cast("+right[1]+",32);")}
                 }
                 if assignment {
-                    compatible(left[0],right[0],"")
+                    compatible(target,right[0],"")
+                    if op == "=" && local.length() > 0 && (right[0] == "nil" || right[0].at(right[0].length()-1) == "?") {
+                        local[4] = ""
+                    }
                     if left[2] == "let" {writeInstruction(left[3]+"="+right[1]+";")}
                     else if left[2] == "mut" {writeInstruction("na_set_field("+left[3]+","+left[4]+","+right[1]+");")}
                     else if left[2] == "index" {writeInstruction("na_set_index("+left[3]+","+left[4]+","+right[1]+");")}
                     else {panic("assignment requires a mutable variable or array index")}
-                    right[0] = left[0]
+                    right[0] = target
                     right[2] = ""
+                    right[5] = ""
                 }
                 left = right
             }
@@ -1002,13 +1226,26 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
     }
     if discard && hint != "" {while take(";") {}}
     if hint != "" && (!discard || peek() == "\}") && (left[2] == "integer" || !operandOnly && left[2] == "negated integer") {
-        const width = find(integers,integers.length(),hint)
-        if width.length() > 0 {
+        const width = find(numbers,numbers.length(),hint)
+        if width.length() > 0 && width[1] <= "4" {
             let limit = width[3]
             if left[4] == "-" {limit = width[4]}
             const digits = left[3]
             if digits.length() > limit.length() || digits.length() == limit.length() && digits > limit {if tryingOverload[0] {mismatch[0]=true} else {panic("integer literal out of range for " + hint)}}
             left[0] = hint
+        }
+    }
+    if (hint == "float" || hint == "f32") && (!discard || peek() == "\}") {
+        let actual = left[0]
+        const optional = actual.at(actual.length()-1) == "?"
+        if optional && destination != hint {actual = element(actual+"]")}
+        const from = find(numbers,numbers.length(),actual)
+        if from.length() > 0 && actual != hint && (!operandOnly || left[2] == "float literal") {
+            if hint == "float" || actual != "float" || left[2] == "float literal" || left[2] == "signed float literal" {
+                let target = hint
+                if optional {target = destination}
+                left = temporary(left[1], target)
+            }
         }
     }
     return left
@@ -1021,7 +1258,8 @@ func bind(name: string, ty: string, storage: string, mutability: string, start: 
         if locals[i][0] == name {panic("duplicate local " + name)}
         i = i+1
     }
-    let symbol: string[] = [name,ty,storage,mutability]
+    if ty.at(ty.length()-1) == "?" {hasOptionals[0] = true}
+    let symbol: string[] = [name,ty,storage,mutability,""]
     if active[0] < locals.length() {locals[active[0]] = symbol}
     else {locals.append(symbol)}
     active[0] = active[0]+1
@@ -1031,23 +1269,91 @@ func emitReturn(slot: string) {
     if constructing[0]!="" {result=constructing[0]}
     writeInstruction("na_leave(&frame);return "+result+";")
 }
-func conditional(resultType: string) -> bool {
+func conditional(resultType: string, value: string[]) -> bool {
     const condition = expression(1, false, "", false)
     compatible("bool",condition[0],"")
+    let guarded = emptyRow
+    let inner = ""
+    if condition[2] == "==" || condition[2] == "!=" {
+        guarded = find(locals,active[0],condition[3])
+        if guarded.length() > 0 {
+            const ty = guarded[1]
+            if ty.at(ty.length()-1) == "?" {inner = element(ty+"]")}
+        }
+    }
+    const entered = reachable[0]
+    let watched = noBindings
+    let before = emptyRow
+    let yes = emptyRow
+    if hasOptionals[0] {
+        watched = []
+        before = []
+        yes = []
+        let i = 0
+        while i < active[0] {
+            const local = locals[i]
+            const ty = local[1]
+            if ty.at(ty.length()-1) == "?" {watched.append(local); before.append(local[4])}
+            i += 1
+        }
+    }
+    if inner != "" && condition[2] == "!=" {guarded[4] = "guard"}
     writeInstruction("if("+condition[1]+".as.i)")
-    const thenExits = block(resultType,false)
-    if !take("else") {return false}
-    writeInstruction("else \{")
+    const thenExits = block(resultType,false,value)
+    let first = value[0]
+    if thenExits {first = "$never"}
+    let firstInferred = first
+    if !thenExits && value[5] != "" {firstInferred = value[5]}
+    value[0] = "void"
+    value[5] = ""
+    const yesReached = reachable[0]
+    let i = 0
+    while i < watched.length() {
+        yes.append(watched[i][4])
+        watched[i][4] = before[i]
+        i += 1
+    }
+    reachable[0] = entered
+    if inner != "" && condition[2] == "==" {guarded[4] = "guard"}
     let elseExits = false
-    if take("if") {elseExits = conditional(resultType)}
-    else {elseExits = block(resultType,false)}
-    writeInstruction("\}")
+    if take("else") {
+        writeInstruction("else \{")
+        let emptyElse = false
+        if take("if") {elseExits = conditional(resultType,value)}
+        else {
+            let next = cursor[0]+1
+            while tokens[next]==";" {next += 1}
+            emptyElse = tokens[next]=="\}"
+            elseExits = block(resultType,false,value)
+        }
+        writeInstruction("\}")
+        if !emptyElse {
+            if elseExits {value[0] = "$never"}
+            let mode = "array"
+            if value[3]=="$discard" && (first!="nil" && value[0]!="nil" || first=="void" || value[0]=="void") {mode = "$discard"}
+            if firstInferred != first || value[5] != "" {
+                let second = value[0]
+                if !elseExits && value[5] != "" {second = value[5]}
+                value[5] = compatible(firstInferred,second,mode)
+            }
+            value[0] = compatible(first,value[0],mode)
+        }
+    } else {value[2] = "if without else"}
+    i = 0
+    while i < watched.length() {
+        if (!yesReached || yes[i] != "") && (!reachable[0] || watched[i][4] != "") {
+            if before[i] != "" {watched[i][4] = before[i]} else {watched[i][4] = "derived"}
+        } else {watched[i][4] = ""}
+        i += 1
+    }
+    reachable[0] = reachable[0] || yesReached
     return thenExits && elseExits
 }
-func block(resultType: string, tail: bool) -> bool {
+func block(resultType: string, tail: bool, value: string[]) -> bool {
     need("\{")
     writeInstruction("\{")
     const start = active[0]
+    const enteredBlock = reachable[0]
     let exits = false
     while !take("\}") {
         if take(";") {continue}
@@ -1082,11 +1388,16 @@ func block(resultType: string, tail: bool) -> bool {
             else if take("=") {init = expression(1, false, ty, false)}
             else if mode == "let" && ty.length() > 1 && ty.at(ty.length()-1) == "?" {init = temporary("na_nil()",ty)}
             else {panic("binding requires an initializer")}
-            if ty == "" {ty = init[0]}
+            const derivedAlias = ty == "" && init[5] != "" && (init[2] == "let" || init[2] == "const")
+            if ty == "" {
+                ty = init[0]
+                if init[5] != "" {ty = init[5]}
+            }
             compatible(ty,init[0],"")
             if ty == "[]" || ty == "void" || ty == "nil" {panic("binding requires a concrete type")}
             const storage = temporary(init[1],ty)
             bind(name,ty,storage[1],mode,start)
+            if derivedAlias {locals[active[0]-1][4] = "derived"}
         } else if take("return") {
             if constructing[0]!="" {panic("return outside a function")}
             if peek() == ";" || peek() == "\}" {
@@ -1098,33 +1409,191 @@ func block(resultType: string, tail: bool) -> bool {
                 emitReturn(v[1])
             }
             exits = true
-        } else if take("if") {
-            const branch = conditional(resultType)
-            if branch {exits = true}
-        } else if take("while") {
-            writeInstruction("for(;;)\{na_safepoint();")
-            const condition = expression(1, false, "", false)
-            compatible("bool",condition[0],"")
-            writeInstruction("if(!"+condition[1]+".as.i)break;")
-            loops[0] = loops[0]+1
-            block(resultType,false)
-            loops[0] = loops[0]-1
+            reachable[0] = false
+        } else if peek() == "while" || peek() == "loop" || peek() == "for" {
+            const kind = consume()
+            const outer = active[0]
+            if kind == "for" {
+                const name = identifier()
+                need("in")
+                const items = expression(1,false,"",false)
+                const ty = items[0]
+                let item = ""
+                if ty.at(ty.length()-1) == "]" {item = element(ty)}
+                else if ty.length() > 7 && ty.split("<")[0] == "Range" && ty.at(ty.length()-1) == ">" {
+                    item = ty.split("<")[1].split(">")[0]
+                } else {panic("cannot iterate "+ty)}
+                writeInstruction("for(int64_t i=0;i<na_length("+items[1]+").as.i;i++)\{na_safepoint();")
+                const binding = temporary("na_index("+items[1]+",na_int(i))",item)
+                bind(name,item,binding[1],"const",outer)
+            } else {writeInstruction("for(;;)\{na_safepoint();")}
+            // A for iterable runs once. A while condition and every loop body run again on the back edge.
+            const entry = cursor[0]
+            const savedLines = lines[0]
+            const savedSlots = nextSlot[0]
+            const enclosingCheck = checkingLoopWrites[0]
+            const level = loops[0]
+            const entered = reachable[0]
+            let subjects = noBindings
+            let fixed = emptyRow
+            let normal = emptyRow
+            let again = noWrites
+            let leave = noWrites
+            let discover = false
+            if hasOptionals[0] {
+                subjects = []
+                fixed = []
+                normal = []
+                again = []
+                leave = []
+                let i = 0
+                while i < active[0] {
+                    const local = locals[i]
+                    const ty = local[1]
+                    if ty.at(ty.length()-1) == "?" {
+                        subjects.append(local)
+                        fixed.append(local[4])
+                        normal.append("")
+                        again.append(false)
+                        leave.append(false)
+                        if local[3] == "let" && local[4] != "" {discover = true}
+                    }
+                    i += 1
+                }
+            }
+            if level == loopBindings.length() {
+                loopBindings.append(subjects)
+                continuedNil.append(again)
+                exitedNil.append(leave)
+                reachableBreak.append(false)
+            } else {
+                loopBindings[level] = subjects
+                continuedNil[level] = again
+                exitedNil[level] = leave
+            }
+            let natural = kind != "loop"
+            while true {
+                reachable[0] = entered
+                reachableBreak[level] = false
+                let i = 0
+                while i < subjects.length() {
+                    subjects[i][4] = fixed[i]
+                    again[i] = false
+                    leave[i] = false
+                    i += 1
+                }
+                checkingLoopWrites[0] = enclosingCheck || discover
+                let guarded = emptyRow
+                let inner = ""
+                let op = ""
+                if kind == "while" {
+                    const condition = expression(1, false, "", false)
+                    compatible("bool",condition[0],"")
+                    writeInstruction("if(!"+condition[1]+".as.i)break;")
+                    op = condition[2]
+                    natural = op != "true"
+                    if op == "false" {reachable[0] = false}
+                    if op == "!=" || op == "==" {
+                        guarded = find(locals,active[0],condition[3])
+                        if guarded.length() > 0 {
+                            const ty = guarded[1]
+                            if ty.at(ty.length()-1) == "?" {inner = element(ty+"]")}
+                        }
+                    }
+                }
+                i = 0
+                while i < subjects.length() {
+                    normal[i] = subjects[i][4]
+                    if inner != "" && op == "==" && subjects[i][2] == guarded[2] {normal[i] = "derived"}
+                    i += 1
+                }
+                if inner != "" && op == "!=" {guarded[4] = "derived"}
+                loops[0] += 1
+                block(resultType,false,emptyRow)
+                loops[0] -= 1
+                let changed = false
+                i = 0
+                while i < subjects.length() {
+                    if fixed[i] != "" && (again[i] || reachable[0] && subjects[i][4] == "") {
+                        fixed[i] = ""
+                        changed = true
+                    }
+                    i += 1
+                }
+                if !discover {break}
+                if !changed {
+                    if enclosingCheck {break}
+                    discover = false
+                }
+                cursor[0] = entry
+                lines[0] = savedLines
+                nextSlot[0] = savedSlots
+            }
+            checkingLoopWrites[0] = enclosingCheck
+            let i = 0
+            while i < subjects.length() {
+                let after = normal[i]
+                if !natural {
+                    after = fixed[i]
+                    if after == "" {after = "derived"}
+                }
+                if reachableBreak[level] && leave[i] {after = ""}
+                subjects[i][4] = after
+                i += 1
+            }
+            reachable[0] = entered && (natural || reachableBreak[level])
+            active[0] = outer
             writeInstruction("\}")
         } else if peek() == "break" || peek() == "continue" {
             if loops[0] == 0 {panic("loop control outside loop")}
-            writeInstruction(consume()+";")
+            const control = consume()
+            const level = loops[0]-1
+            if reachable[0] {
+                if control == "break" {reachableBreak[level] = true}
+                const subjects = loopBindings[level]
+                let i = 0
+                while i < subjects.length() {
+                    if subjects[i][4] == "" {
+                        if control == "break" {exitedNil[level][i] = true}
+                        else {continuedNil[level][i] = true}
+                    }
+                    i += 1
+                }
+                reachable[0] = false
+            }
+            writeInstruction(control+";")
         } else {
             let hint = ""
             if tail && resultType != "void" {hint = resultType}
+            if value.length() > 0 {hint = value[4]}
             const v = expression(1, true, hint, false)
-            if tail && peek() == "\}" && resultType != "void" {
-                compatible(resultType,v[0],"")
-                emitReturn(v[1])
+            if v[0] == "$never" {
                 exits = true
+                reachable[0] = false
+            }
+            while take(";") {}
+            if peek() == "\}" {
+                if value.length() > 0 {
+                    value[0] = v[0]
+                    value[5] = v[5]
+                    if v[0] == "$discard" {
+                        if value[3] != "$discard" {
+                            if v[2] == "optional void" {panic("incompatible types void and nil")}
+                            panic("incompatible Result match arms")
+                        }
+                        value[2] = v[2]
+                    }
+                    writeInstruction(value[1]+"="+v[1]+";")
+                } else if tail && resultType != "void" && v[2] != "if without else" {
+                    compatible(resultType,v[0],"")
+                    emitReturn(v[1])
+                    exits = true
+                }
             }
         }
         take(";")
     }
+    if enteredBlock && !reachable[0] && value.length() > 0 {value[0] = "$never";value[5] = ""}
     active[0] = start
     writeInstruction("\}")
     return exits
@@ -1147,7 +1616,7 @@ func flushFrame() {
     lines[0] = 0
 }
 func abiType(t: string) -> string {
-    const width = find(integers,integers.length(),t)
+    const width = find(numbers,numbers.length(),t)
     if width.length() > 0 {return width[5]}
     if t == "string" {return "const char *"}
     if t == "void" || t == "bool" {return t}
@@ -1163,6 +1632,7 @@ func foreign(sig: string[], spelling: string) {
         const name = "p_"+sig[i]
         params = params + abiType(sig[i+1])
         if sig[i+1] == "string" {args = args+"na_string_cstr("+name+")"}
+        else if sig[i+1]=="f32" || sig[i+1]=="float" {args=args+name+".as.f"}
         else {args=args+name+".as.i"}
         i=i+2
     }
@@ -1171,6 +1641,7 @@ func foreign(sig: string[], spelling: string) {
     print("extern " + abiType(sig[1]) + " " + symbol + "(" + params + ") __asm__(NA_LABEL(__USER_LABEL_PREFIX__) \"" + spelling + "\");")
     const expr=symbol+"("+args+")"
     if sig[1] == "bool" {print("return na_bool("+expr+");")}
+    else if sig[1] == "f32" || sig[1] == "float" {print("return na_float("+expr+");")}
     else if sig[1] == "string" {print("return na_string_from_c("+expr+");")}
     else if sig[1] == "void" {print(expr+";return na_nil();")}
     else {print("return na_int("+expr+");")}
@@ -1281,7 +1752,7 @@ func emit() {
                 if i>3 && bit==0 {mask=mask+",UINT64_C(0)"}
                 let ty=primary[i+1]
                 while ty.at(ty.length()-1)=="?" {ty=element(ty+"]")}
-                if ty!="bool" && find(integers,integers.length(),ty).length()==0 {
+                if ty!="bool" && find(numbers,numbers.length(),ty).length()==0 {
                     mask=mask+"|(UINT64_C(1)<<"+toString(bit)+")"
                 }
                 i=i+2
@@ -1328,6 +1799,8 @@ func emit() {
         if sig[2]=="extern" {foreign(sig,spelling)}
         else {
             active[0]=0
+            hasOptionals[0]=false
+            reachable[0]=true
             constructing[0]=""
             missingCount[0]=0
             if sig[2]=="method" {
@@ -1378,13 +1851,15 @@ func emit() {
                 if sig[2]=="secondary" {
                     constructing[0]=object[1]
                     bind("this",owner,object[1],"this",0)
-                    block("void",true)
+                    enclosingResult[0] = "void"
+                    block("void",true,emptyRow)
                     if missingCount[0]>0 {panic("constructor leaves a required field uninitialized")}
                 }
                 emitReturn(object[1])
                 constructing[0]=""
             } else {
-                const exits=block(sig[1],true)
+                enclosingResult[0] = sig[1]
+                const exits=block(sig[1],true,emptyRow)
                 if sig[1]=="void" {emitReturn("na_nil()")}
                 else if !exits {panic("missing return in "+spelling)}
             }
@@ -1397,9 +1872,9 @@ func emit() {
 func main() {
     // The seed and every native stage use the same target's wrapping int arithmetic.
     intIs32[0] = 2147483647 + 1 < 0
-    let platform = integers[3]
-    if intIs32[0] {platform = integers[2]}
-    integers.append(["int",platform[1],platform[2],platform[3],platform[4],"intptr_t"])
+    let platform = numbers[3]
+    if intIs32[0] {platform = numbers[2]}
+    numbers.append(["int",platform[1],platform[2],platform[3],platform[4],"intptr_t"])
     print("#include \"naviary.h\"")
     print("#include <stdio.h>")
     print("#ifdef _WIN32\n#include <io.h>\n#include <fcntl.h>\n#endif")

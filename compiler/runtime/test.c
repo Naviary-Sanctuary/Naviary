@@ -323,6 +323,56 @@ int main(int argc, char **argv) {
     na_collect(true);
     assert(na_stats().bytes == 0);
 
+    // Native frames can change after an asynchronous request, including their storage and bitmap.
+    for (int pop_before_finish = 0; pop_before_finish <= 1; pop_before_finish++) {
+        size_t count = 256 * 1024 + 3, words = (count + 63) / 64;
+        NaValue *outer = calloc(count, sizeof *outer), *inner = calloc(count, sizeof *inner);
+        uint64_t *bits = malloc(words * sizeof *bits);
+        assert(outer && inner && bits);
+        memset(bits, 0xff, words * sizeof *bits);
+        NaValue original[128];
+        for (size_t i = 0; i < 128; i++) original[i] = na_object(NULL, 0, 0);
+        // Empty slots before the split leave a gap, and full blocks may encode contiguous addresses.
+        for (size_t i = count / 4; i < count; i++) inner[i] = original[i % 128];
+        for (size_t i = count / 2; i < count; i++) outer[i] = original[i % 128];
+        inner[0] = na_object(NULL, 0, 0);
+        bits[0] &= ~UINT64_C(1);
+        NaValue hidden = na_object(NULL, 0, 1), child = na_string("inner", 5), extra = na_string("outer", 5);
+        na_set_field(hidden, 0, child);
+        NaFrame outside, inside;
+        NaLocalFrame between;
+        na_enter(&outside, outer, count, NULL);
+        na_enter_local(&between, original, 1, NULL);
+        na_enter(&inside, inner, count, bits);
+        size_t cycle = na_stats().major_cycles;
+        na_request_major();
+        inner[count - 1] = hidden;
+        outer[1] = extra;
+        if (!pop_before_finish) {
+            while (na_stats().major_cycles == cycle) { na_safepoint(); sched_yield(); }
+            assert(na_stats().objects == 131);
+        }
+        root[0] = hidden;
+        root[1] = extra;
+        na_leave(&inside);
+        na_leave(&between.frame);
+        na_leave(&outside);
+        free(inner);
+        free(outer);
+        free(bits);
+        if (pop_before_finish) {
+            while (na_stats().major_cycles == cycle) { na_safepoint(); sched_yield(); }
+            assert(na_stats().objects == 131);
+        }
+        assert(!strcmp(na_string_cstr(na_field(root[0], 0)), "inner"));
+        assert(!strcmp(na_string_cstr(root[1]), "outer"));
+        na_collect(true);
+        assert(na_stats().objects == 3);
+        root[0] = root[1] = na_nil();
+        na_collect(true);
+        assert(na_stats().bytes == 0);
+    }
+
     // A mature array can retain a young edge before it grows enough to need cards.
     root[0] = na_array(NULL, 0);
     root[1] = na_range(na_int(7), na_int(9), true);

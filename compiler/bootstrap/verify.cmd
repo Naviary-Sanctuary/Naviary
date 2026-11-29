@@ -24,7 +24,7 @@ for %%S in (1 2 3) do (
     call :stage %%S
     if errorlevel 1 goto done
 )
-for %%S in (flock width classes strings optionals) do (
+for %%S in (flock width classes strings optionals floats) do (
     "%compiler%" build %%S.navi -o "%work%\reference.exe"
     if errorlevel 1 goto done
     "%work%\stage3.exe" < %%S.navi > "%work%\sample.c"
@@ -32,6 +32,7 @@ for %%S in (flock width classes strings optionals) do (
     "%CLANG%" -std=c11 -O2 -Wall -Werror -I"%work%" "%work%\sample.c" "%work%\libnaviary_runtime.a" -Wl,-Bstatic,-lwinpthread,-Bdynamic -pthread -lm -o "%work%\sample.exe"
     if errorlevel 1 goto done
     setlocal
+    if "%%S"=="floats" set "NAVIARY_GC_THRESHOLD=1"
     if "%%S"=="classes" set "NAVIARY_GC_THRESHOLD=1"
     if "%%S"=="optionals" set "NAVIARY_GC_THRESHOLD=1"
     "%work%\reference.exe" > "%work%\expected"

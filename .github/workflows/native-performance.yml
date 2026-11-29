@@ -166,16 +166,32 @@ jobs:
           service=build/native-qualification/service
           if [[ "$RUNNER_OS" == Windows ]]; then service+=.exe; fi
           "$NAVIARY_EXE" build compiler/benches/graph/soak/main.navi --link compiler/benches/graph/metrics.c -o "$service"
-          "$service" 2>&1 | tee build/native-qualification/service.log
+          for pass in 1 2 3; do
+            echo "Service pass $pass"
+            "$service" 2>&1 | tee "build/native-qualification/service-$pass.log"
+          done
           "$NAVIARY_PYTHON" - <<'PYTHON'
           from pathlib import Path
+          import math
           import sys
-          lines = Path("build/native-qualification/service.log").read_text().splitlines()
-          service = dict(kv.split("=", 1) for kv in next(s for s in lines if s.startswith("seconds=")).split())
-          final = next(s for s in lines if s.startswith("Naviary GC: ")).removeprefix("Naviary GC: ")
-          gc = dict(kv.split("=", 1) for kv in final.split())
-          if not (float(service["max_gc_pause_us"]) < 500 and float(gc["max_pause_us"]) < 500):
-              sys.exit("Service exceeded the 500 microsecond pause limit")
-          if "final_managed_bytes=0" not in lines or int(gc["live_bytes"]) != 0:
-              sys.exit("Service retained managed memory after shutdown")
+
+          failures = []
+          for trial in (1, 2, 3):
+              lines = Path(f"build/native-qualification/service-{trial}.log").read_text().splitlines()
+              result, = (s for s in lines if s.startswith("seconds="))
+              counters, = (s for s in lines if s.startswith("Naviary GC: "))
+              service = dict(kv.split("=", 1) for kv in result.split())
+              gc = dict(kv.split("=", 1) for kv in counters.removeprefix("Naviary GC: ").split())
+              requests = int(service["requests"])
+              if (not 300 <= float(service["seconds"]) < math.inf or int(service["tasks"]) != 16
+                      or int(service["payload_MiB"]) != 100 or requests <= 0
+                      or int(service["checksum"]) != requests * 64 * 4096):
+                  failures.append(f"Service pass {trial} produced an invalid workload result")
+              pauses = (float(service["max_gc_pause_us"]), float(gc["max_pause_us"]))
+              if not all(math.isfinite(pause) and 0 <= pause < 500 for pause in pauses):
+                  failures.append(f"Service pass {trial} exceeded the 500 microsecond pause limit")
+              if lines.count("final_managed_bytes=0") != 1 or int(gc["live_bytes"]) != 0:
+                  failures.append(f"Service pass {trial} retained managed memory after shutdown")
+          if failures:
+              sys.exit("\n".join(failures))
           PYTHON

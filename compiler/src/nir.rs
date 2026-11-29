@@ -83,6 +83,10 @@ pub(crate) const PACK: usize = usize::MAX - 1;
 pub(crate) const EXPAND: usize = usize::MAX - 4;
 type Checked<T> = Result<T, String>;
 type Vars = HashMap<String, Type>;
+// In unconstrained inference, retain the declared optional of a value proved
+// by a new flow rule. Existing collections and generic calls keep their type.
+static INFERRED_VALUE: std::sync::LazyLock<Type> =
+    std::sync::LazyLock::new(|| Type::named("$inferred"));
 
 impl Type {
     pub(crate) fn substitute(&self, vars: &Vars) -> Type {
@@ -208,23 +212,37 @@ struct Checker<'a> {
 #[derive(Clone, Default)]
 struct Scope {
     origins: HashMap<String, (usize, usize)>,
-    narrowed: HashMap<String, Refinement>,
+    non_nil: HashSet<usize>,
+    // Traditional if-branch refinements also exclude optional-only operations.
+    // Facts first proved by a loop guard or a terminating branch preserve them.
+    branch_non_nil: HashSet<usize>,
+    inferred_in_loop: HashSet<usize>,
+    loop_check: Option<Rc<RefCell<LoopCheck>>>,
+    // The most recently checked nil comparison, keyed by expression identity.
+    nil_guard: Option<(usize, usize, bool)>,
     capture_stack: Vec<Rc<RefCell<CapturedBindings>>>,
     locals: HashMap<String, (Type, bool)>,
     bounds: HashMap<String, Vec<Type>>,
     owner: Option<Type>,
     result: Option<Type>,
-    loops: usize,
+    loop_edges: Option<Rc<RefCell<LoopEdges>>>,
+    unreachable: bool,
     initialized_fields: Option<HashSet<String>>,
     constructing: bool,
 }
 
-#[derive(Clone, Debug)]
-struct Refinement {
-    binding: usize,
-    declared: Type,
-    version: Rc<std::cell::Cell<usize>>,
-    at: usize,
+#[derive(Default)]
+struct LoopEdges {
+    continues: Vec<HashSet<usize>>,
+    breaks: Vec<HashSet<usize>>,
+}
+
+// Only expressions from the current loop need to be lowered again when a
+// back edge invalidates a proof. Earlier functions and layouts stay intact.
+#[derive(Default)]
+struct LoopCheck {
+    nodes: Vec<usize>,
+    provisional: usize,
 }
 
 pub fn check(ast: ast::Program) -> Checked<Program> {
@@ -1008,6 +1026,9 @@ impl<'a> Checker<'a> {
             .iter()
             .try_for_each(|p| self.validate_value(&p.ty, &scope))?;
         for p in &c.params {
+            scope
+                .origins
+                .insert(p.name.clone(), (0, p as *const _ as usize));
             scope.locals.insert(p.name.clone(), (p.ty.clone(), false));
         }
         for (base, args) in &c.bases {
@@ -1049,6 +1070,8 @@ impl<'a> Checker<'a> {
         }
         scope.initialized_fields = None;
         scope.locals.clear();
+        scope.origins.clear();
+        scope.non_nil.clear();
         let ancestors = self.ancestors(&this);
         let mut inherited_types = HashSet::new();
         for base in ancestors.iter().skip(1) {
@@ -1197,8 +1220,13 @@ impl<'a> Checker<'a> {
         if let Some(t) = &b.ty {
             self.validate_value(t, scope)?;
         }
+        let mut inferred_alias = None;
         let ty = if let Some(value) = &b.value {
-            let actual = self.expression(value, scope, b.ty.as_ref())?;
+            let hint = b
+                .ty
+                .as_ref()
+                .or_else(|| (!matches!(value.kind, ExprKind::Name(_))).then_some(&*INFERRED_VALUE));
+            let actual = self.expression(value, scope, hint)?;
             if let Some(t) = &b.ty {
                 self.expect(t, &actual, scope)?;
                 t.clone()
@@ -1206,7 +1234,27 @@ impl<'a> Checker<'a> {
                 if actual.is("nil") || actual.is("void") {
                     return Err(format!("cannot infer value type for '{}'", b.name));
                 }
-                actual
+                if !field
+                    && let ExprKind::Name(name) = &value.kind
+                    && !matches!(actual, Type::Optional(_))
+                    && let Some((_, id)) = scope.origins.get(name)
+                    && (scope.loop_check.is_some() || !scope.branch_non_nil.contains(id))
+                    && let Some((declared @ Type::Optional(_), _)) = scope.locals.get(name)
+                {
+                    // The parser uses an immutable temporary for optional chaining.
+                    // A regular alias keeps its existing declaration when a new flow
+                    // fact makes the initializer safe to use as a non-optional.
+                    let strict = scope.branch_non_nil.contains(id);
+                    if strict {
+                        scope.loop_check.as_ref().unwrap().borrow_mut().provisional += 1;
+                    }
+                    if !b.name.starts_with("$optional") {
+                        inferred_alias = Some(strict);
+                    }
+                    declared.clone()
+                } else {
+                    actual
+                }
             }
         } else {
             match &b.ty {
@@ -1221,6 +1269,14 @@ impl<'a> Checker<'a> {
                 (scope.capture_stack.len(), b as *const _ as usize),
             );
             scope.locals.insert(b.name.clone(), (ty.clone(), b.mutable));
+            if let Some(strict) = inferred_alias {
+                let id = b as *const _ as usize;
+                scope.non_nil.insert(id);
+                if strict {
+                    scope.branch_non_nil.insert(id);
+                    scope.inferred_in_loop.insert(id);
+                }
+            }
         }
         Ok(ty)
     }
@@ -1268,49 +1324,188 @@ impl<'a> Checker<'a> {
                     })?;
                     Type::named("$never")
                 }
-                Stmt::While(test, body) => {
-                    let t = self.expression(test, &mut scope, Some(&Type::named("bool")))?;
-                    self.expect(&Type::named("bool"), &t, &scope)?;
-                    let mut inner = scope.clone();
-                    inner.loops += 1;
-                    self.block(body, &mut inner, Some(&Type::named("$discard")))?;
-                    Type::named("void")
-                }
-                Stmt::For(n, items, body) => {
-                    if matches!(n.as_str(), "this" | "super") {
-                        return Err(format!("reserved variable name '{n}'"));
-                    }
-                    let collection = self.expression(items, &mut scope, None)?;
-                    let item = if let Type::Named(name, arguments) = &collection
-                        && name == "Range"
-                    {
-                        arguments
-                            .first()
-                            .cloned()
-                            .unwrap_or_else(|| Type::named("int"))
+                Stmt::While(_, body) | Stmt::For(_, _, body) => {
+                    let item = if let Stmt::For(name, items, _) = s {
+                        if matches!(name.as_str(), "this" | "super") {
+                            return Err(format!("reserved variable name '{name}'"));
+                        }
+                        let collection = self.expression(items, &mut scope, None)?;
+                        let item = if let Type::Named(name, arguments) = &collection
+                            && name == "Range"
+                        {
+                            arguments
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| Type::named("int"))
+                        } else {
+                            self.element(&collection)
+                                .ok_or_else(|| format!("cannot iterate {}", collection.label()))?
+                                .clone()
+                        };
+                        Some((name, item))
                     } else {
-                        self.element(&collection)
-                            .ok_or_else(|| format!("cannot iterate {}", collection.label()))?
-                            .clone()
+                        None
                     };
-                    let mut inner = scope.clone();
-                    inner.loops += 1;
-                    inner
+                    let mut header = scope.clone();
+                    if let Some((name, item)) = item {
+                        header.origins.insert(
+                            name.clone(),
+                            (header.capture_stack.len(), name as *const _ as usize),
+                        );
+                        header.locals.insert(name.clone(), (item, false));
+                    }
+                    // A later iteration can reach the condition and the first statement
+                    // through either the end of the body or a continue. Only earlier
+                    // proofs that survive every such edge are valid at the loop header.
+                    let mutable_options: HashSet<_> = scope
                         .origins
-                        .insert(n.clone(), (inner.capture_stack.len(), 0));
-                    inner.locals.insert(n.clone(), (item, false));
-                    self.block(body, &mut inner, Some(&Type::named("$discard")))?;
-                    Type::named("void")
+                        .iter()
+                        .filter_map(|(name, (_, id))| {
+                            (scope.locals.get(name).is_some_and(|(ty, mutable)| {
+                                *mutable && matches!(ty, Type::Optional(_))
+                            }) && !self.boxed.contains(id))
+                            .then_some(*id)
+                        })
+                        .collect();
+                    header.non_nil.retain(|id| !self.boxed.contains(id));
+                    let outermost = header.loop_check.is_none() && !mutable_options.is_empty();
+                    if outermost {
+                        header.loop_check = Some(Rc::default());
+                    }
+                    let journal = header.loop_check.clone();
+                    let (nodes, provisional) = journal
+                        .as_ref()
+                        .map(|check| {
+                            let check = check.borrow();
+                            (check.nodes.len(), check.provisional)
+                        })
+                        .unwrap_or_default();
+                    let outer_edges = scope.loop_edges.as_ref().map(|edges| {
+                        let edges = edges.borrow();
+                        (edges.continues.len(), edges.breaks.len())
+                    });
+                    let inference =
+                        (!mutable_options.is_empty()).then(|| self.inference.borrow().clone());
+                    let mut boxed = HashSet::new();
+                    loop {
+                        let mut inner = header.clone();
+                        let mut exit = None;
+                        if let Stmt::While(test, _) = s {
+                            let t =
+                                self.expression(test, &mut inner, Some(&Type::named("bool")))?;
+                            self.expect(&Type::named("bool"), &t, &inner)?;
+                            inner.unreachable |= matches!(test.kind, ExprKind::Bool(false));
+                            if !matches!(test.kind, ExprKind::Bool(true)) {
+                                exit = Some(inner.non_nil.clone());
+                            }
+                            if let Some((node, id, positive)) = inner.nil_guard
+                                && node == test as *const _ as usize
+                            {
+                                if positive {
+                                    inner.non_nil.insert(id);
+                                } else if let Some(facts) = &mut exit {
+                                    facts.insert(id);
+                                }
+                            }
+                        } else {
+                            exit = Some(inner.non_nil.clone());
+                        }
+                        inner.loop_edges = Some(Rc::default());
+                        let ty = self.block(body, &mut inner, Some(&Type::named("$discard")))?;
+                        let mut edges = inner.loop_edges.as_ref().unwrap().borrow_mut();
+                        if !ty.is("$never") && !inner.unreachable {
+                            edges.continues.push(inner.non_nil);
+                        }
+                        let previous = header.non_nil.len();
+                        let previously_boxed = boxed.len();
+                        if !edges.continues.is_empty() {
+                            boxed.extend(mutable_options.intersection(&self.boxed).copied());
+                            header.non_nil.retain(|id| {
+                                !boxed.contains(id)
+                                    && edges.continues.iter().all(|edge| edge.contains(id))
+                            });
+                        }
+                        header
+                            .branch_non_nil
+                            .retain(|id| header.non_nil.contains(id));
+                        let changed =
+                            previous != header.non_nil.len() || boxed.len() != previously_boxed;
+                        let confirm = outermost
+                            && header
+                                .loop_check
+                                .as_ref()
+                                .is_some_and(|check| check.borrow().provisional > provisional);
+                        if changed || confirm {
+                            let mut check = journal.as_ref().unwrap().borrow_mut();
+                            check.provisional = provisional;
+                            for id in check.nodes.drain(nodes..) {
+                                self.parameter_tests.remove(&id);
+                                self.reified.remove(&id);
+                                self.known_tests.remove(&id);
+                                self.bound_methods.remove(&id);
+                                self.types.remove(&id);
+                                self.spread_widths.remove(&id);
+                                self.intermediate_widths.remove(&id);
+                                self.calls.remove(&id);
+                                self.fields.remove(&id);
+                                self.closures.remove(&id);
+                            }
+                            *self.inference.borrow_mut() = inference.as_ref().unwrap().clone();
+                            if let Some((continues, breaks)) = outer_edges {
+                                let mut edges = scope.loop_edges.as_ref().unwrap().borrow_mut();
+                                edges.continues.truncate(continues);
+                                edges.breaks.truncate(breaks);
+                            }
+                            // Inference and lowering must use the final header. Revisit
+                            // any operation that needed an optional on a tentative pass
+                            // under the original type and diagnostic rules.
+                            header.loop_check = if changed { journal.clone() } else { None };
+                            continue;
+                        }
+                        for edge in edges.breaks.drain(..) {
+                            if let Some(facts) = &mut exit {
+                                facts.retain(|id| edge.contains(id));
+                            } else {
+                                exit = Some(edge);
+                            }
+                        }
+                        break if let Some(facts) = exit {
+                            scope.branch_non_nil.retain(|id| facts.contains(id));
+                            scope.non_nil = facts;
+                            Type::named("void")
+                        } else {
+                            Type::named("$never")
+                        };
+                    }
                 }
                 Stmt::Break | Stmt::Continue => {
-                    if scope.loops == 0 {
-                        return Err("loop control outside a loop".into());
+                    let edges = scope
+                        .loop_edges
+                        .as_ref()
+                        .ok_or("loop control outside a loop")?;
+                    if !scope.unreachable {
+                        let mut edges = edges.borrow_mut();
+                        if matches!(s, Stmt::Break) {
+                            edges.breaks.push(scope.non_nil.clone());
+                        } else {
+                            edges.continues.push(scope.non_nil.clone());
+                        }
                     }
                     Type::named("$never")
                 }
             };
             terminated |= result.is("$never");
+            scope.unreachable |= terminated;
         }
+        // Local names may shadow an outer binding. Only its original identity can
+        // carry a proof out of this lexical block.
+        scope.non_nil.retain(|id| {
+            outer.non_nil.contains(id) || outer.origins.values().any(|(_, origin)| origin == id)
+        });
+        outer
+            .branch_non_nil
+            .retain(|id| scope.branch_non_nil.contains(id));
+        outer.non_nil = scope.non_nil;
         Ok(if terminated {
             Type::named("$never")
         } else {
@@ -1481,8 +1676,12 @@ impl<'a> Checker<'a> {
     }
 
     fn expression(&mut self, e: &Expr, scope: &mut Scope, hint: Option<&Type>) -> Checked<Type> {
+        if let Some(check) = &scope.loop_check {
+            check.borrow_mut().nodes.push(e as *const _ as usize);
+        }
+        let inferred = hint.is_some_and(|t| t.is("$inferred"));
         let hint = hint.filter(|t| {
-            !t.is("$discard")
+            (!t.is("$discard") && !inferred)
                 || matches!(
                     e.kind,
                     ExprKind::If(..) | ExprKind::Block(..) | ExprKind::Match(..)
@@ -1495,6 +1694,17 @@ impl<'a> Checker<'a> {
                 format!("byte {}: {s}", e.span.start())
             }
         })?;
+        let ty = if inferred
+            && let ExprKind::Name(name) = &e.kind
+            && let Some((_, id)) = scope.origins.get(name)
+            && scope.non_nil.contains(id)
+            && !scope.branch_non_nil.contains(id)
+            && let Some((declared @ Type::Optional(_), _)) = scope.locals.get(name)
+        {
+            declared.clone()
+        } else {
+            ty
+        };
         let wanted = match hint {
             Some(Type::Optional(inner)) => Some(inner.as_ref()),
             other => other,
@@ -1597,14 +1807,12 @@ impl<'a> Checker<'a> {
                 {
                     self.boxed.insert(*id);
                 }
-                if let Some(fact) = scope.narrowed.get(n)
-                    && scope
-                        .origins
-                        .get(n)
-                        .is_some_and(|(_, origin)| fact.binding == *origin)
-                    && (self.boxed.contains(&fact.binding) || fact.at != fact.version.get())
+                if let Some((_, id)) = scope.origins.get(n)
+                    && scope.non_nil.contains(id)
+                    && (!self.boxed.contains(id) || scope.inferred_in_loop.contains(id))
+                    && let Some((Type::Optional(inner), _)) = scope.locals.get(n)
                 {
-                    return Ok(fact.declared.clone());
+                    return Ok(self.inference.borrow().resolve(inner, false));
                 }
                 if let Some(ty) = scope
                     .locals
@@ -1681,7 +1889,7 @@ impl<'a> Checker<'a> {
                         let t = self.expression(item, scope, hint.as_ref())?;
                         self.element(&t).unwrap().clone()
                     } else {
-                        self.expression(item, scope, expected.as_ref())?
+                        self.expression(item, scope, expected.as_ref().or(Some(&INFERRED_VALUE)))?
                     };
                     elem = Some(if let Some(expected) = &expected {
                         self.expect(expected, &t, scope)?;
@@ -1714,7 +1922,8 @@ impl<'a> Checker<'a> {
                     if named.is_some() && hint.is_none() {
                         return Err(format!("unknown initializer field '{name}'"));
                     }
-                    let actual = self.expression(value, scope, hint.as_ref())?;
+                    let actual =
+                        self.expression(value, scope, hint.as_ref().or(Some(&INFERRED_VALUE)))?;
                     if actual.is("void") {
                         return Err("record field cannot be void".into());
                     }
@@ -1780,7 +1989,8 @@ impl<'a> Checker<'a> {
                                 Some(Type::Tuple(ts)) => ts.get(i).map(|(_, t)| t),
                                 _ => None,
                             };
-                            let ty = self.expression(x, scope, expected)?;
+                            let ty =
+                                self.expression(x, scope, expected.or(Some(&INFERRED_VALUE)))?;
                             if ty.is("void") {
                                 return Err("tuple field cannot be void".into());
                             }
@@ -1917,6 +2127,28 @@ impl<'a> Checker<'a> {
                     _ => Err(format!("invalid unary operator '{op}' for {}", t.label())),
                 }
             }
+            Binary(op, a, b)
+                if matches!(op.as_str(), "==" | "!=")
+                    && let (Name(name), Nil) | (Nil, Name(name)) = (&a.kind, &b.kind)
+                    && let Some((Type::Optional(_), _)) = scope.locals.get(name)
+                    && let Some((_, id)) = scope.origins.get(name).copied() =>
+            {
+                let left = self.expression(a, scope, None)?;
+                let right = self.expression(b, scope, None)?;
+                if let Err(err) = self.operator(op, &left, &right, scope)
+                    && scope.branch_non_nil.contains(&id)
+                {
+                    if let Some(check) = &scope.loop_check {
+                        check.borrow_mut().provisional += 1;
+                    } else {
+                        return Err(err);
+                    }
+                }
+                if !self.boxed.contains(&id) {
+                    scope.nil_guard = Some((e as *const _ as usize, id, op == "!="));
+                }
+                Ok(Type::named("bool"))
+            }
             Binary(op, a, b) => self.binary(op, a, b, scope, hint),
             Call(callee, types, args) | PipeCall(callee, types, args) => {
                 self.invocation(e, callee, types, args, scope, value_hint)
@@ -1926,54 +2158,42 @@ impl<'a> Checker<'a> {
                 self.expect(&Type::named("bool"), &t, scope)?;
                 let mut yes_scope = scope.clone();
                 let mut no_scope = scope.clone();
-                if let Binary(op, left, right) = &cond.kind {
-                    let variable = match (&left.kind, &right.kind) {
-                        (Name(n), Nil) | (Nil, Name(n)) => Some(n),
-                        _ => None,
-                    };
-                    let branch = match op.as_str() {
-                        "!=" => Some(&mut yes_scope),
-                        "==" => Some(&mut no_scope),
-                        _ => None,
-                    };
-                    if let (Some(n), Some(branch)) = (variable, branch)
-                        && let Some((local, mutable)) = scope.locals.get(n)
-                    {
-                        let id = scope.origins.get(n).map_or(0, |(_, id)| *id);
-                        let previous = scope.narrowed.get(n).filter(|fact| fact.binding == id);
-                        let declared = previous.map_or(local, |fact| &fact.declared);
-                        if let Type::Optional(inner) = declared
-                            && (!*mutable || !self.boxed.contains(&id))
-                        {
-                            branch.locals.insert(n.clone(), (*inner.clone(), *mutable));
-                            if *mutable {
-                                let version = previous
-                                    .map(|fact| fact.version.clone())
-                                    .unwrap_or_default();
-                                branch.narrowed.insert(
-                                    n.clone(),
-                                    Refinement {
-                                        binding: id,
-                                        declared: declared.clone(),
-                                        at: version.get(),
-                                        version,
-                                    },
-                                );
-                            }
-                        }
+                if let Some((node, id, positive)) = scope.nil_guard
+                    && node == cond.as_ref() as *const _ as usize
+                {
+                    if positive {
+                        yes_scope.non_nil.insert(id);
+                        yes_scope.branch_non_nil.insert(id);
+                    } else {
+                        no_scope.non_nil.insert(id);
+                        no_scope.branch_non_nil.insert(id);
                     }
                 }
                 let a = self.block(yes, &mut yes_scope, hint)?;
+                let b = if no.is_empty() {
+                    Type::named("void")
+                } else {
+                    self.block(no, &mut no_scope, hint)?
+                };
+                scope.branch_non_nil.retain(|id| {
+                    yes_scope.branch_non_nil.contains(id) && no_scope.branch_non_nil.contains(id)
+                });
+                scope.non_nil = if a.is("$never") {
+                    no_scope.non_nil
+                } else if b.is("$never") {
+                    yes_scope.non_nil
+                } else {
+                    yes_scope.non_nil.retain(|id| no_scope.non_nil.contains(id));
+                    yes_scope.non_nil
+                };
+                if a.is("$never") && b.is("$never") {
+                    return Ok(Type::named("$never"));
+                }
                 if no.is_empty() {
                     return Ok(Type::named("void"));
                 }
-                let b = self.block(no, &mut no_scope, hint)?;
                 if hint.is_some_and(|t| t.is("$discard")) {
-                    return Ok(Type::named(if a.is("$never") && b.is("$never") {
-                        "$never"
-                    } else {
-                        "void"
-                    }));
+                    return Ok(Type::named("void"));
                 }
                 if let Some(ty) = hint
                     && self.accepts(ty, &a, scope)
@@ -2045,16 +2265,7 @@ impl<'a> Checker<'a> {
             let target = match &a.kind {
                 ExprKind::Name(n) if scope.locals.get(n).is_some_and(|(_, m)| *m) => {
                     if op == "=" {
-                        scope
-                            .narrowed
-                            .get(n)
-                            .filter(|fact| {
-                                scope
-                                    .origins
-                                    .get(n)
-                                    .is_some_and(|(_, id)| *id == fact.binding)
-                            })
-                            .map_or(left, |fact| fact.declared.clone())
+                        scope.locals[n].0.clone()
                     } else {
                         left
                     }
@@ -2092,25 +2303,34 @@ impl<'a> Checker<'a> {
             if op == "="
                 && (rhs.is("nil") || matches!(rhs, Type::Optional(_)))
                 && let ExprKind::Name(name) = &a.kind
-                && let Some(fact) = scope.narrowed.get(name)
-                && scope
-                    .origins
-                    .get(name)
-                    .is_some_and(|(_, id)| *id == fact.binding)
+                && let Some((_, id)) = scope.origins.get(name)
             {
-                fact.version.set(fact.version.get() + 1);
+                scope.non_nil.remove(id);
+                scope.branch_non_nil.remove(id);
             }
             return Ok(target);
         }
-        if op == "??" {
+        let skipped = matches!(op, "??" | "&&" | "||").then(|| scope.non_nil.clone());
+        let result = if op == "??" {
             let inner = match &left {
                 Type::Optional(t) => Some(t.as_ref()),
                 _ if left.is("nil") => hint,
+                _ if let ExprKind::Name(name) = &a.kind
+                    && let Some((_, id)) = scope.origins.get(name)
+                    && (scope.loop_check.is_some() || !scope.branch_non_nil.contains(id))
+                    && let Some((Type::Optional(inner), _)) = scope.locals.get(name) =>
+                {
+                    if scope.branch_non_nil.contains(id) {
+                        scope.loop_check.as_ref().unwrap().borrow_mut().provisional += 1;
+                    }
+                    Some(inner.as_ref())
+                }
                 _ => return Err("left operand of ?? must be optional".into()),
             };
-            let rhs = self.expression(b, scope, inner)?;
+            let inner = inner.cloned();
+            let rhs = self.expression(b, scope, inner.as_ref())?;
             if let Some(t) = inner {
-                self.common(t, &rhs, scope)
+                self.common(&t, &rhs, scope)
             } else {
                 Ok(rhs)
             }
@@ -2122,7 +2342,11 @@ impl<'a> Checker<'a> {
             };
             let right = self.expression(b, scope, literal_hint)?;
             self.operator(op, &left, &right, scope)
+        };
+        if let Some(facts) = skipped {
+            scope.non_nil.retain(|id| facts.contains(id));
         }
+        result
     }
 
     fn operator(&self, op: &str, a: &Type, b: &Type, scope: &Scope) -> Checked<Type> {
@@ -2578,7 +2802,11 @@ impl<'a> Checker<'a> {
                 let t = match self.expression(
                     value,
                     scope,
-                    (!unresolved || callback).then_some(&expected),
+                    Some(if !unresolved || callback {
+                        &expected
+                    } else {
+                        &INFERRED_VALUE
+                    }),
                 ) {
                     // A literal can exceed the T suggested by an earlier argument.
                     Err(_)
@@ -2941,8 +3169,31 @@ impl<'a> Checker<'a> {
         scope: &mut Scope,
         hint: Option<&Type>,
     ) -> Checked<Type> {
-        let ty = self.expression(value, scope, None)?;
+        let mut ty = self.expression(value, scope, None)?;
+        if let ExprKind::Name(name) = &value.kind
+            && let Some((_, id)) = scope.origins.get(name)
+            && scope.non_nil.contains(id)
+            && let Some((declared @ Type::Optional(_), _)) = scope.locals.get(name)
+        {
+            if !scope.branch_non_nil.contains(id) {
+                ty = declared.clone();
+            } else if let Some(check) = &scope.loop_check
+                && arms.iter().any(|arm| {
+                    matches!(
+                        &arm.pattern,
+                        Pattern::Literal(Expr {
+                            kind: ExprKind::Nil,
+                            ..
+                        })
+                    )
+                })
+            {
+                check.borrow_mut().provisional += 1;
+                ty = declared.clone();
+            }
+        }
         let mut result = Type::named("$never");
+        let mut fallthrough: Option<HashSet<usize>> = None;
         for arm in arms {
             let mut inner = scope.clone();
             arm.pattern.bindings()?;
@@ -2950,8 +3201,17 @@ impl<'a> Checker<'a> {
             if let Some(guard) = &arm.guard {
                 let t = self.expression(guard, &mut inner, Some(&Type::named("bool")))?;
                 self.expect(&Type::named("bool"), &t, &inner)?;
+                // A false guard can still have performed writes before the next arm.
+                scope.non_nil.retain(|id| inner.non_nil.contains(id));
             }
             let actual = self.expression(&arm.value, &mut inner, hint)?;
+            if !actual.is("$never") {
+                if let Some(facts) = &mut fallthrough {
+                    facts.retain(|id| inner.non_nil.contains(id));
+                } else {
+                    fallthrough = Some(inner.non_nil);
+                }
+            }
             if hint.is_some_and(|t| t.is("$discard")) {
                 if !actual.is("$never") {
                     result = Type::named("void");
@@ -2975,7 +3235,12 @@ impl<'a> Checker<'a> {
         if !self.covered(&ty, &covering) {
             return Err(format!("non-exhaustive match on {}", ty.label()));
         }
-        Ok(result)
+        if let Some(facts) = fallthrough {
+            scope.non_nil = facts;
+            Ok(result)
+        } else {
+            Ok(Type::named("$never"))
+        }
     }
 
     fn pattern(&mut self, pat: &Pattern, ty: &Type, scope: &mut Scope) -> Checked<()> {
@@ -2987,9 +3252,10 @@ impl<'a> Checker<'a> {
                 }
                 self.pattern(p, ty, scope)?;
                 scope.locals.insert(n.clone(), (ty.clone(), false));
-                scope
-                    .origins
-                    .insert(n.clone(), (scope.capture_stack.len(), 0));
+                scope.origins.insert(
+                    n.clone(),
+                    (scope.capture_stack.len(), n as *const _ as usize),
+                );
                 Ok(())
             }
             Pattern::Alternative(arms) => {
@@ -3007,7 +3273,8 @@ impl<'a> Checker<'a> {
                     scope
                         .locals
                         .insert(name.clone(), first.locals[&name].clone());
-                    scope.origins.insert(name, (scope.capture_stack.len(), 0));
+                    let origin = first.origins[&name];
+                    scope.origins.insert(name, origin);
                 }
                 Ok(())
             }
@@ -3088,9 +3355,10 @@ impl<'a> Checker<'a> {
                 if matches!(n.as_str(), "this" | "super") {
                     return Err(format!("reserved pattern name '{n}'"));
                 }
-                scope
-                    .origins
-                    .insert(n.clone(), (scope.capture_stack.len(), 0));
+                scope.origins.insert(
+                    n.clone(),
+                    (scope.capture_stack.len(), n as *const _ as usize),
+                );
                 scope.locals.insert(n.clone(), (ty.clone(), false));
                 Ok(())
             }

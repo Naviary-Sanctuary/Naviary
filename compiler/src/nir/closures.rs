@@ -8,7 +8,7 @@ pub(crate) struct Closure {
     pub(crate) captures: CapturedBindings,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Inference {
     pub(super) next: usize,
     bindings: Vars,
@@ -94,6 +94,17 @@ impl Scope {
             return;
         };
         let depth = self.origins.get(name).map_or(0, |(d, _)| *d);
+        let ty = if !*mutable
+            && self
+                .origins
+                .get(name)
+                .is_some_and(|(_, id)| self.non_nil.contains(id))
+            && let Type::Optional(inner) = ty
+        {
+            inner.as_ref()
+        } else {
+            ty
+        };
         for captures in self.capture_stack.iter().skip(depth) {
             captures
                 .borrow_mut()
@@ -122,18 +133,8 @@ impl Checker<'_> {
             return Err("lambda parameter count differs from expected function type".into());
         }
         let mut inner = scope.clone();
-        for (name, fact) in &scope.narrowed {
-            if scope
-                .origins
-                .get(name)
-                .is_some_and(|(_, origin)| fact.binding == *origin)
-            {
-                inner
-                    .locals
-                    .insert(name.clone(), (fact.declared.clone(), true));
-            }
-        }
-        inner.loops = 0;
+        inner.loop_edges = None;
+        inner.unreachable = false;
         inner.constructing = false;
         let captures = std::rc::Rc::new(RefCell::new(BTreeMap::new()));
         inner.capture_stack.push(captures.clone());
@@ -155,9 +156,10 @@ impl Checker<'_> {
                 self.expect(&ts[i], &t, scope)?;
             }
             inner.locals.insert(name.clone(), (t.clone(), false));
-            inner
-                .origins
-                .insert(name.clone(), (inner.capture_stack.len(), 0));
+            inner.origins.insert(
+                name.clone(),
+                (inner.capture_stack.len(), name as *const _ as usize),
+            );
             signature.push(t);
         }
         if let Some(t) = result {

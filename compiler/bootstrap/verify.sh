@@ -23,9 +23,9 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in flock width classes strings optionals; do
+for sample in flock width classes strings optionals floats; do
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
-    if [ "$sample" = classes ] || [ "$sample" = optionals ]; then
+    if [ "$sample" = classes ] || [ "$sample" = optionals ] || [ "$sample" = floats ]; then
         NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
         grep -Eq 'major=[1-9][0-9]*' "$work/seed-gc"
     else
@@ -35,7 +35,7 @@ for sample in flock width classes strings optionals; do
     "$work/stage3" < "$base/$sample.navi" > "$work/$sample.c"
     "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
         "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/$sample"
-    if [ "$sample" = classes ] || [ "$sample" = optionals ]; then
+    if [ "$sample" = classes ] || [ "$sample" = optionals ] || [ "$sample" = floats ]; then
         NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
         grep -Eq 'major=[1-9][0-9]*' "$work/bootstrap-gc"
     else

@@ -142,7 +142,12 @@ static struct {
     NaFrame *frames;
     NaLocalFrame *locals;
     size_t root_slots, tenured_root_slots, snapshot_count, snapshot_capacity, traced_snapshot_count;
-    NaObj **snapshot;
+    // Raw object addresses have three zero low bits. Values 1..6 encode runs of 64.
+    uintptr_t *snapshot;
+    size_t snapshot_gap_begin, snapshot_gap_end;
+    NaFrame *snapshot_half;
+    size_t snapshot_half_end;
+    bool copying_snapshot;
     // Preexisting objects still white in this major cycle. New allocations are already black.
     size_t unmarked_at_start;
     Page *string_pages[STRING_CLASSES];
@@ -511,6 +516,34 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
             if (f != gc.frames && (minor ? private->tenured : private->marked_epoch == gc.mark_epoch))
                 continue;
         }
+        if (snapshot && !private && f->count >= 256 * 1024 && !gc.copying_snapshot) {
+            // Both readers finish before the application can mutate, unmap or pop this frame.
+            size_t split = (f->count / 2) & ~(size_t)63;
+            size_t second_start = *offset + split;
+            NaFrame first = {NULL, f->slots, split, f->bitmap};
+            NaFrame second = {NULL, f->slots + split, f->count - split, f->bitmap ? f->bitmap + split / 64 : NULL};
+            gc.copying_snapshot = true;
+            gc.snapshot_half = &second;
+            gc.snapshot_half_end = second_start;
+            pthread_cond_signal(&gc.changed);
+            pthread_mutex_unlock(&gc.lock);
+            mark_frames(&first, NULL, false, true, offset);
+            pthread_mutex_lock(&gc.lock);
+            while (gc.snapshot_half) pthread_cond_wait(&gc.changed, &gc.lock);
+            size_t count = gc.snapshot_half_end - second_start;
+            if (*offset != second_start && count && !gc.snapshot_gap_end) {
+                // The worker and the finishing handshake can jump over the untouched capacity.
+                gc.snapshot_gap_begin = *offset;
+                gc.snapshot_gap_end = second_start;
+                *offset = gc.snapshot_half_end;
+            } else {
+                if (*offset != second_start && count)
+                    memmove(gc.snapshot + *offset, gc.snapshot + second_start, count * sizeof *gc.snapshot);
+                *offset += count;
+            }
+            gc.copying_snapshot = false;
+            continue;
+        }
         bool tenured = true;
         NaObj *previous = NULL;
         // Without a cached snapshot, shade in the worker's reverse traversal order.
@@ -537,37 +570,77 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
                 continue;
             }
             if (snapshot && bits == UINT64_MAX) {
-                NaObj **out = gc.snapshot + gc.snapshot_count;
-                for (size_t i = 0; i < 64; i += 4) {
-                    const NaValue *group = &f->slots[block + i];
-                    if ((group[0].tag == NA_REF) & (group[1].tag == NA_REF) &
-                            (group[2].tag == NA_REF) & (group[3].tag == NA_REF)) {
-                        out[0] = group[0].as.p;
-                        out[1] = group[1].as.p;
-                        out[2] = group[2].as.p;
-                        out[3] = group[3].as.p;
-                        out += 4;
-                    } else {
-                        for (unsigned j = 0; j < 4; j++) if (group[j].tag == NA_REF) *out++ = group[j].as.p;
+                uintptr_t *out = gc.snapshot + *offset;
+                // A dense allocation run needs only its first address and size class.
+                const NaValue *slots = f->slots + block;
+                if (_Alignof(max_align_t) >= 8 && f->count >= 4096 && slots[0].tag == NA_REF &&
+                        slots[1].tag == NA_REF && slots[63].tag == NA_REF) {
+                    uintptr_t base = (uintptr_t)slots[0].as.p;
+                    uintptr_t step = (uintptr_t)slots[1].as.p - base;
+                    if (step >= 64 && step <= 2048 && !(step & (step - 1)) &&
+                            (uintptr_t)slots[63].as.p == base + 63 * step) {
+                        uint64_t tag_mismatch = 0;
+                        for (size_t j = 0; j < 64; j++) tag_mismatch |= (uint64_t)(slots[j].tag ^ NA_REF);
+                        uintptr_t address_mismatch = 0;
+                        if (!tag_mismatch) {
+                            for (size_t j = 0; j < 64; j++)
+                                address_mismatch |= (uintptr_t)slots[j].as.p ^ (base + j * step);
+                        }
+                        if (!tag_mismatch && !address_mismatch) {
+                            gc.snapshot[(*offset)++] = base | (unsigned)(__builtin_ctzll(step) - 5);
+                            continue;
+                        }
                     }
                 }
-                gc.snapshot_count = (size_t)(out - gc.snapshot);
-                continue;
-            }
-            if (!minor && !snapshot && bits == UINT64_MAX && gc.traced_snapshot_count - *offset >= 64) {
-                NaObj **before = gc.snapshot + *offset;
                 for (size_t i = 0; i < 64; i += 4) {
                     const NaValue *group = &f->slots[block + i];
                     if ((group[0].tag == NA_REF) & (group[1].tag == NA_REF) &
                             (group[2].tag == NA_REF) & (group[3].tag == NA_REF)) {
-                        if ((group[0].as.p != before[0]) | (group[1].as.p != before[1]) |
-                                (group[2].as.p != before[2]) | (group[3].as.p != before[3])) {
-                            for (unsigned j = 0; j < 4; j++) if (group[j].as.p != before[j]) shade(group[j], false);
+                        out[0] = (uintptr_t)group[0].as.p;
+                        out[1] = (uintptr_t)group[1].as.p;
+                        out[2] = (uintptr_t)group[2].as.p;
+                        out[3] = (uintptr_t)group[3].as.p;
+                        out += 4;
+                    } else {
+                        for (unsigned j = 0; j < 4; j++) if (group[j].tag == NA_REF) *out++ = (uintptr_t)group[j].as.p;
+                    }
+                }
+                *offset = (size_t)(out - gc.snapshot);
+                continue;
+            }
+            size_t available = 0;
+            if (!minor && !snapshot && *offset < gc.traced_snapshot_count) {
+                if (*offset == gc.snapshot_gap_begin) *offset = gc.snapshot_gap_end;
+                size_t limit = *offset < gc.snapshot_gap_begin ? gc.snapshot_gap_begin : gc.traced_snapshot_count;
+                available = limit - *offset;
+            }
+            if (_Alignof(max_align_t) >= 8 && bits == UINT64_MAX && available) {
+                uintptr_t run = gc.snapshot[*offset];
+                if (run & 7) {
+                    ++*offset;
+                    uintptr_t start = run & ~(uintptr_t)7;
+                    uintptr_t step = (uintptr_t)32 << (run & 7);
+                    for (size_t i = 0; i < 64; i++) {
+                        NaValue v = f->slots[block + i];
+                        if (v.tag == NA_REF && (uintptr_t)v.as.p != start + i * step) shade(v, false);
+                    }
+                    continue;
+                }
+            }
+            if (bits == UINT64_MAX && available >= 64) {
+                uintptr_t *before = gc.snapshot + *offset;
+                for (size_t i = 0; i < 64; i += 4) {
+                    const NaValue *group = &f->slots[block + i];
+                    if ((group[0].tag == NA_REF) & (group[1].tag == NA_REF) &
+                            (group[2].tag == NA_REF) & (group[3].tag == NA_REF)) {
+                        if (((uintptr_t)group[0].as.p != before[0]) | ((uintptr_t)group[1].as.p != before[1]) |
+                                ((uintptr_t)group[2].as.p != before[2]) | ((uintptr_t)group[3].as.p != before[3])) {
+                            for (unsigned j = 0; j < 4; j++) if ((uintptr_t)group[j].as.p != before[j]) shade(group[j], false);
                         }
                         before += 4;
                     } else {
                         for (unsigned j = 0; j < 4; j++)
-                            if (group[j].tag == NA_REF && group[j].as.p != *before++) shade(group[j], false);
+                            if (group[j].tag == NA_REF && (uintptr_t)group[j].as.p != *before++) shade(group[j], false);
                     }
                 }
                 *offset = (size_t)(before - gc.snapshot);
@@ -577,14 +650,15 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
                 NaValue v = f->slots[block + (unsigned)__builtin_ctzll(bits)];
                 bits &= bits - 1;
                 if (v.tag != NA_REF) continue;
-                if (snapshot) gc.snapshot[gc.snapshot_count++] = v.as.p;
+                if (snapshot) gc.snapshot[(*offset)++] = (uintptr_t)v.as.p;
                 else {
                     if (minor) {
                         if (v.as.p->generation != gc.generation) continue;
                         tenured = false;
-                    } else if (*offset < gc.traced_snapshot_count && gc.snapshot[(*offset)++] == v.as.p) {
+                    } else {
+                        if (*offset == gc.snapshot_gap_begin) *offset = gc.snapshot_gap_end;
                         // This object was traced even if the frame or its slot has since changed.
-                        continue;
+                        if (*offset < gc.traced_snapshot_count && gc.snapshot[(*offset)++] == (uintptr_t)v.as.p) continue;
                     }
                     shade(v, minor);
                 }
@@ -603,18 +677,19 @@ static void mark_roots(bool minor, bool snapshot) {
     if (!minor && !gc.unmarked_at_start) return;
     if (snapshot && gc.root_slots > gc.snapshot_capacity) {
         size_t capacity = storage_size(gc.root_slots, 1, gc.root_slots / 2);
-        NaObj **buffer = realloc(gc.snapshot, storage_size(capacity, sizeof *buffer, 0));
+        uintptr_t *buffer = realloc(gc.snapshot, storage_size(capacity, sizeof *buffer, 0));
         if (!buffer) na_fail("out of memory");
         gc.snapshot = buffer;
         gc.snapshot_capacity = capacity;
     }
-    size_t offset = 0;
-    mark_frames(gc.frames, gc.locals, minor, snapshot, &offset);
+    size_t matched = 0;
+    size_t *offset = snapshot ? &gc.snapshot_count : &matched;
+    mark_frames(gc.frames, gc.locals, minor, snapshot, offset);
     if (!tasks.active) return;
-    if (tasks.active != &tasks.main) mark_frames(tasks.main.frames, tasks.main.locals, minor, snapshot, &offset);
+    if (tasks.active != &tasks.main) mark_frames(tasks.main.frames, tasks.main.locals, minor, snapshot, offset);
     for (TaskFiber *fiber = tasks.all; fiber; fiber = fiber->next) {
         shade(fiber->handle, minor);
-        if (fiber != tasks.active) mark_frames(fiber->frames, fiber->locals, minor, snapshot, &offset);
+        if (fiber != tasks.active) mark_frames(fiber->frames, fiber->locals, minor, snapshot, offset);
     }
 }
 
@@ -648,9 +723,25 @@ static inline NaValue mark_edges(NaObj *obj, size_t start, size_t end, bool mino
 
 static void mark_slice(bool minor) {
     if (gc.snapshot_count) {
-        size_t end = gc.snapshot_count > 64 ? gc.snapshot_count - 64 : 0;
-        while (gc.snapshot_count > end)
-            shade((NaValue){NA_REF, {.p = gc.snapshot[--gc.snapshot_count]}}, false);
+        if (gc.snapshot_count == gc.snapshot_gap_end) gc.snapshot_count = gc.snapshot_gap_begin;
+        size_t initial = gc.snapshot_count;
+        size_t end = initial > 64 ? initial - 64 : 0;
+        if (initial > gc.snapshot_gap_end && end < gc.snapshot_gap_end) end = gc.snapshot_gap_end;
+        while (gc.snapshot_count > end) {
+            uintptr_t pointer = gc.snapshot[gc.snapshot_count - 1];
+            if (_Alignof(max_align_t) < 8 || !(pointer & 7)) {
+                gc.snapshot_count--;
+                shade((NaValue){NA_REF, {.p = (NaObj *)pointer}}, false);
+                continue;
+            }
+            if (gc.snapshot_count != initial) break;
+            gc.snapshot_count--;
+            uintptr_t start = pointer & ~(uintptr_t)7;
+            uintptr_t step = (uintptr_t)32 << (pointer & 7);
+            for (size_t i = 64; i; i--)
+                shade((NaValue){NA_REF, {.p = (NaObj *)(start + (i - 1) * step)}}, false);
+            break;
+        }
         return;
     }
     Page *p = gc.gray;
@@ -800,6 +891,7 @@ static void begin_major(void) {
     // A blocking caller keeps its frames alive and immutable until the worker finishes.
     // For small heaps, shading all reachable objects directly can finish before a large copy.
     gc.traced_snapshot_count = 0;
+    gc.snapshot_gap_begin = gc.snapshot_gap_end = 0;
     if (gc.mutator_stopped && gc.root_slots > 256) gc.frozen_roots_pending = true;
     else mark_roots(false, gc.root_slots > 256 && gc.unmarked_at_start > 64);
     gc.traced_snapshot_count = gc.snapshot_count;
@@ -838,6 +930,22 @@ static void *gc_worker(void *unused) {
     (void)unused;
     pthread_mutex_lock(&gc.lock);
     while (!gc.stopping) {
+        if (gc.copying_snapshot) {
+            if (gc.snapshot_half) {
+                NaFrame *frame = gc.snapshot_half;
+                size_t offset = gc.snapshot_half_end;
+                uint64_t start = clock_ns(CLOCK_MONOTONIC);
+                pthread_mutex_unlock(&gc.lock);
+                mark_frames(frame, NULL, false, true, &offset);
+                pthread_mutex_lock(&gc.lock);
+                gc.snapshot_half_end = offset;
+                gc.stats.worker_gc_ns += clock_ns(CLOCK_MONOTONIC) - start;
+                gc.snapshot_half = NULL;
+                pthread_cond_broadcast(&gc.changed);
+            }
+            while (gc.copying_snapshot && !gc.snapshot_half) pthread_cond_wait(&gc.changed, &gc.lock);
+            continue;
+        }
         if (gc.frozen_roots_pending) {
             uint64_t start = clock_ns(CLOCK_MONOTONIC);
             mark_roots(false, false);
@@ -950,6 +1058,9 @@ static void record_pause(uint64_t start, uint64_t cpu_start, bool minor) {
     uint64_t *peak = minor ? &gc.stats.max_minor_ns : &gc.stats.max_major_pause_ns;
     if (ns > *peak) *peak = ns;
 }
+
+// Debt, ready tasks and pending files belong to the mutator. The marker can request a handshake.
+#define NA_SAFEPOINT_PENDING (gc.debt >= gc.poll_at || tasks.first || files.pending || (gc.mark_generation && gc.handshake))
 
 void na_safepoint(void) {
     if (files.pending && atomic_load_explicit(&files.available,memory_order_acquire)) resume_file_tasks(false);

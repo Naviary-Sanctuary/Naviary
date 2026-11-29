@@ -7,7 +7,7 @@ seed, bootstrap, work = sys.argv[1:]
 source = Path(work) / "invalid.navi"
 control = b'class Bird(name: string) {} func main() {let x: Bird? = Bird("x"); print(x?.name ?? "absent")}\r\n'
 cases = [("control", 0, b"", b"", control)]
-for group in ("class", "optional"):
+for group in ("class", "optional", "numeric"):
     fixture = Path(__file__).with_name(f"{group}-errors.txt")
     rows = fixture.read_bytes().splitlines(keepends=True)
     if not rows:

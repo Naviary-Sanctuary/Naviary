@@ -50,7 +50,85 @@ func main() {
         index += 1
     }
     print(house.current()?.mate?.name ?? "missing")
-    house.bird = nil
+    let mate = house.current()?.mate
+    if nil == mate {
+        print("absent")
+    } else {
+        house.bird = nil
+        print(mate.name)
+        {
+            const mate: int? = 0
+            if ((mate)) != nil {print(mate + 1)}
+        }
+        print(mate.name)
+        mate = nil
+        print(mate?.name ?? "cleared")
+    }
+    let count: int? = 1
+    if count != nil {
+        count += 2
+        print(count + 1)
+        if true {count = nil}
+        print(count ?? 9)
+        count = 4
+        if nil != count {print(count + 1)}
+    }
+    let left: int? = 1
+    let right: int? = 2
+    if left != nil {
+        if right != nil {
+            for step in 0..3 {
+                if left != nil {print(left+1)}
+                left = right
+                right = nil
+            }
+        }
+    }
+    left = 4
+    while nil != left {
+        print(left+1)
+        left = nil
+    }
+    left = 7
+    if left != nil {
+        for step in 0..2 {
+            {let left: int?; left = nil}
+            print(left+1)
+            left = 8
+        }
+    }
+    let marker: int? = 3
+    if marker != nil {
+        for i in 0..2 {
+            if i == 1 {marker = nil; break}
+            print(marker+1)
+            continue
+        }
+        print(marker ?? 10)
+    }
+    let remaining: Bird? = kept
+    while remaining != nil {
+        const current = remaining ?? kept
+        print(current.name)
+        print(remaining?.name ?? "absent")
+        let birds = [remaining]
+        birds[0] = nil
+        print(birds[0] == nil)
+        let local = {remaining}
+        local = nil
+        print(local == nil)
+        remaining = current.mate
+    }
+    let normalized: int?
+    while nil == normalized {normalized = 5}
+    let copy = normalized
+    copy = nil
+    while false {normalized = nil}
+    print(copy ?? normalized+1)
+    for step in 0..2 {
+        const adjusted = if step == 0 {normalized+1} else {break}
+        print(adjusted)
+    }
     print(kept.name)
     print((house.current()?.mate ?? house.fallback()).name)
     print(house.visits)
