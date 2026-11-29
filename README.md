@@ -76,7 +76,7 @@ The Go comparison includes an isolated full collection and a graph mutation work
 
 Add the compiled Naviary source application to the C runtime and Go graph comparison with `python3 compiler/benches/graph/compare.py --source compiler/target/release/naviary`. Add `--collector` to measure a completed full collection with all or half the graph alive. `--mib 4 --trials 1` runs a small checksum and link verification. The source application constructs and traverses its own graph, updates links and times the same count of operations as the two reference programs.
 
-The [self-hosted bootstrap compiler](compiler/bootstrap/README.md) compiles its parser and imported lexer from two Naviary modules. Its build compares three native stages and checks file imports, visibility, re-exports and file I/O results against the Rust compiler.
+The [self-hosted bootstrap compiler](compiler/bootstrap/README.md) compiles its parser and imported lexer from two Naviary modules. Its build compares the generated C and native executables across three stages. The final stage compiles the specification’s Person and StringBuilder examples, UTF-8 string programs and width-sensitive integer operations. The two compilers agree on module visibility, constructor calls and field mutation in the shared fixtures. Both generated programs retain cyclic objects through collection.
 
 ## Projects and developer tools
 
