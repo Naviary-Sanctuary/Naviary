@@ -17,6 +17,15 @@ The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and 
 
 ## Current verification results
 
+On `49848070`, the release build passed all three functional rounds on 5 of six native 64-bit hosts. The following jobs ended during the functional verification step and skipped their performance samples: ubuntu-24.04-arm. On the completed hosts, Unix ran 63 Rust tests per round and Windows ran 62. Every completed round passed all 138 public probes with both compiler frontends. The standalone stages compiled their three Naviary source modules and matched the seed on 483 diagnostic fixtures, malformed UTF-8 and package resolution. The official execution recorded 6 additional PE32 heap program runs. [Qualification run](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46300842716) · [Raw observations and independent check](measurements/native-gc-46300842716.zip)
+
+A separate Ubuntu 24.04 ARM64 release run completed all 138 standalone probes and the fixture suite with the same compiler revision. The public job log ended without naming the failing fixture, so the cause of that hosted failure is unresolved.
+
+The local default debug run stopped on both macOS ARM64 and Linux ARM64 during the Rust integration test that checks generated code for a 160-term arithmetic expression. The test thread exhausted its stack while checking the source. The same public debug CLI compiled and ran the program and printed `21`, `1726640` and `5`. The three local rounds for this revision are incomplete. [Test source](../compiler/tests/native.rs) · [Bootstrap evidence](measurements/bootstrap-49848070.zip)
+
+### Earlier 88e32a69 verification
+
+
 On `88e32a69`, all six 64-bit hosts completed three independent functional rounds. Every Unix round passed 61 Rust tests, every Windows round passed 60, and every round passed all 138 public CLI probes and all nine roadmap examples. Three self-hosted stages produced identical C and executable bytes on each host. The two compilers rejected the 419 shared invalid programs and malformed UTF-8 inputs. The standalone stage matched 130 of 138 public probes in every round. [Run and host logs](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46295903717) · [Qualification archive](measurements/native-gc-46295903717.zip)
 
 The additional PE32 bootstrap on Windows x86-64 stopped during C generation. The remaining two PE32 heap programs and this host's graph mutation measurements were skipped. The collector-only graph and three 300-second service trials on this host did run. All 18 services across the six hosts ended with zero managed bytes. The graph mutation gate passed on 1 of five measured hosts, the collector-only gate on 5 of six and all three service trials on 1 of six. [GC measurements](performance.md)
