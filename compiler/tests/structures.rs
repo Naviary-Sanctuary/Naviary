@@ -69,6 +69,34 @@ func main() {
 }
 
 #[test]
+fn an_optional_record_alias_keeps_its_concrete_shape() {
+    let dir = BuildDir::create(&env::temp_dir()).unwrap();
+    let path = dir.path().join("main.navi");
+    fs::write(
+        &path,
+        r#"type OptionalBird = {age?: int}?
+           func inspect(value: {name?: string}) {
+               print(value is {name?: int, age?: int})
+               print(value is {name?: int, age?: string})
+           }
+           func main() {let bird = OptionalBird{}; if bird != nil {inspect(bird)}}"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_naviary"))
+        .arg("run")
+        .arg(path)
+        .env("NAVIARY_GC_THRESHOLD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"true\nfalse\n");
+}
+
+#[test]
 fn generic_identity_survives_erasure_inheritance_and_callable_values() {
     let directory = BuildDir::create(&env::temp_dir()).unwrap();
     let path = directory.path().join("main.navi");

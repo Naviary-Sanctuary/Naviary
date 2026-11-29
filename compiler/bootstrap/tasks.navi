@@ -1,0 +1,63 @@
+class Bird(label:string) {}
+interface Reader {func get()->Bird}
+class Tag(bird:Bird):Reader {func get()->Bird{this.bird}}
+class State(mut calls:int,mut body:int) {
+    func next()->int {this.calls+=1;this.calls}
+    func receiver()->State {this.calls+=1;this}
+    func make(id:int)->Bird {
+        this.body+=1
+        let saved=Bird(toString(id))
+        for i in 0..64 {let noise=Bird(toString(i))}
+        saved
+    }
+}
+func mark(state:State,n:int) {state.body+=n}
+func from(task:Task<Bird>)->string {task.await().label}
+func echo(reader:Reader)->Bird {reader.get()}
+func totals(a:int,...rest:int)->int {a+rest.sum()}
+func nested(state:State,n:int)->Task<Bird> {async state.make(n)}
+func main() {
+    let state=State(0,0)
+    let one=async state.receiver().make(state.next())
+    print(state.calls)
+    print(one.await().label);print(one.await().label)
+    let jobs:Task<Bird>[]=[]
+    for i in 0..16 {jobs.append(async state.make(state.next()))}
+    let readers:Task<string>[]=[]
+    for job in jobs {readers.append(async from(job));readers.append(async from(job))}
+    print(readers[0].await());print(readers[31].await())
+    for r in readers {let reading=r.await()}
+    print(state.calls)
+    let box=Bird("kept")
+    let capture=()=>box.label
+    let result=async capture()
+    print(result.await());print(result.await())
+    let other:Reader=Tag(Bird("dynamic"))
+    let virtual=async other.get()
+    print(virtual.await().label)
+    let handle:Task<void>=async mark(state,2)
+    handle.await();handle.await()
+    print(state.body)
+    let chain:Task<Task<Bird>>=async nested(state,77)
+    print(chain.await().await().label)
+    let parts=[2,4]
+    let spread=async totals(1,...parts)
+    parts[0]=10
+    print(spread.await())
+    let io=async toString(5)
+    print(io.await())
+    let gate=Gate(false)
+    let shared=async release(gate)
+    let waiting:Task<string>[]=[]
+    for i in 0..96 {waiting.append(async from(shared))}
+    gate.open=true
+    let served=0
+    for t in waiting {if t.await()=="shared" {served+=1}}
+    print(served);print(shared.await().label)
+}
+
+class Gate(mut open:bool){}
+func release(gate:Gate)->Bird {
+    while !gate.open {}
+    Bird("shared")
+}

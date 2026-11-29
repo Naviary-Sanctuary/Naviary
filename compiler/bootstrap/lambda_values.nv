@@ -1,0 +1,6 @@
+export class Label(text:string) {
+    private func show()->string {this.text}
+    func reader()->func()->string {()=>this.show()}
+}
+
+export func unpack(f:func(...int)->int)->int {f(2,3,4)}

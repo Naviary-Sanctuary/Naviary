@@ -1,0 +1,34 @@
+function main: expected invalid.I, found invalid.A	expected I, found A	interface I{func f()->int}class A{func f()->int{1}}func take(x:I)->int{x.f()}func main(){print(take(A()))}
+class invalid.A: missing implementation of invalid.I.f	class must implement abstract method f	interface I{func f()}class A:I{}func main(){}
+class invalid.A: method 'f' does not match invalid.I signature	incompatible override f	interface I{func f()->int}class A:I{func f()->string{"x"}}func main(){}
+class invalid.B: method 'f' does not match invalid.I signature	incompatible interface method c2.f	interface I{func f()->int}class A{func f()->string{"x"}}class B:A,I{}func main(){}
+class invalid.B: method 'f' conflicts with inherited visibility	method conflicts with inherited visibility c2.f	interface I{func f()}class A{private func f(){}}class B:A,I{}func main(){}
+class invalid.B: method 'f' conflicts with inherited visibility	method conflicts with inherited visibility c2.f	interface I{func f()}class A{protected func f(){}}class B:A,I{}func main(){}
+class invalid.B: method 'f' conflicts with inherited visibility	method conflicts with inherited visibility f	interface I{func f()}class B:I{private func f(){}}func main(){}
+class invalid.B: method 'f' conflicts with inherited visibility	method conflicts with inherited visibility f	interface I{func f()}class B:I{protected func f(){}}func main(){}
+class invalid.X: interfaces have no constructor	interfaces have no constructor	interface I{}class X:I(5){}func main(){}
+expected interface body, found "("	interface cannot declare constructor parameters	interface I(){}func main(){}
+expected interface body, found "("	interface cannot declare constructor parameters	interface I(a:int){}func main(){}
+expected 'func', found "constructor"	interfaces have no constructor	interface I{constructor(){}}func main(){}
+expected 'func', found "n"	interface cannot declare fields	interface I{n:int}func main(){}
+abstract and interface methods cannot have bodies, found "}"	abstract methods cannot have bodies	interface I{func f(){}}func main(){}
+class invalid.X: only a class may extend a single concrete base	only one concrete base class is supported	interface I{}class C{}interface X:I,C{}func main(){}
+class invalid.X: only a class may extend a single concrete base	only one concrete base class is supported	interface I{}class A{}class B{}class X:I,A,B{}func main(){}
+class invalid.X: duplicate base 'invalid.I'	duplicate base c0	interface I{}class X:I,I{}func main(){}
+class invalid.I: inheritance cycle	inheritance cycle	interface I:I{}func main(){}
+class invalid.I: inheritance cycle	inheritance cycle	interface I:K{}interface J:I{}interface K:J{}func main(){}
+class invalid.A: inheritance cycle	only one concrete base class is supported	interface A:Z{}class Z:A{}func main(){}
+class invalid.C: method 'f' does not match invalid.J signature	incompatible override f	interface I{func f(i:int)->int}interface J{func f(s:string)->int}class C:I,J{func f(i:int)->int{i}}func main(){}
+class invalid.K: method 'f' does not match invalid.I signature	incompatible interface method c2.f	interface I{func f(i:int)->int}interface J{func f(s:string)->int}interface K:I,J{}func main(){}
+interface members must be public, found "func"	interface members must be public	interface I{private func f()->int}class C:I{func f()->int{2}}func main(){}
+interface members must be public, found "func"	interface members must be public	interface I{protected func f()->int}class C:I{func f()->int{2}}func main(){print(C().f())}
+class invalid.C: method 'f' does not match invalid.I signature	incompatible override f	interface I{func f()->int}class C:I{static func f()->int{2}}func main(){}
+function main: direct call to abstract method 'f'	direct call to abstract method f	interface I{static func f()->int}class C:I{static func f()->int{2}}func main(){print(I::f())}
+function main: cannot instantiate abstract type 'invalid.I'	cannot instantiate abstract type I	interface I{}func main(){print(I())}
+class invalid.A: method 'f' does not match invalid.I signature	incompatible override f	interface I{func f(...v:int)->int}class A:I{func f(a:int[])->int{a.length()}}func main(){}
+expected interface body, found end of input	expected interface body	interface I
+expected interface body, found end of input	expected interface body	interface A{}interface B:A
+abstract and interface methods cannot have bodies, found "}"	abstract methods cannot have bodies	interface I{func f(){if true{print(1)}}}
+interface members must be public, found "func"	interface members must be public	interface A{func f()}interface B{private func f()}interface C:A,B{}func main(){}
+class invalid.C: missing implementation of invalid.I.f	class must implement abstract method f	interface I{func f()->int}class Base{n:int}class C:Base(4),I{f:int}func main(){}
+class invalid.C: f: super requires a base class	super requires a base class	interface I{func f()}class C:I{func f(){super.f()}}func main(){}

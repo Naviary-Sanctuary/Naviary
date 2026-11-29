@@ -1,0 +1,7 @@
+export type Named = {
+    name: string
+    city?: string
+}
+export type Wings = {left: int, right: int}
+export class Parrot(name: string, wings: Wings) {}
+export func describe(bird: Named) -> string {bird.name + (bird.city ?? "!")}

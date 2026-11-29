@@ -1,0 +1,24 @@
+invalid or duplicate lambda parameter 'x'	duplicate lambda parameter x	func main(){let f=(x,x)=>x}
+invalid or duplicate lambda parameter 'super'	invalid lambda parameter super	func main(){let f=super=>super}
+void cannot be used as a value type	void parameter	func main(){let f=(x:void)=>x}
+lambda parameter count differs from expected function type	lambda parameter count differs from expected function type	func main(){let f:func(int)->int=()=>2}
+expected int, found bool	expected int, found bool	func main(){let f:func(int)->int=x=>true}
+assignment requires a mutable variable, field, or index	assignment requires a mutable variable or array index	func main(){let f=x=>{x=1};f(2)}
+loop control outside a loop	loop control outside loop	func main(){let f=()=>{break}}
+loop control outside a loop	loop control outside loop	func main(){loop {let f=()=>{continue};break}}
+operator '-' does not accept string and string	expected $number, found string	func main(){let f=(x,y)=>x-y;f("a","b")}
+expected int, found string	expected int, found string	func main(){let f=x=>x;f(2);f("a")}
+expected string, found int	expected string, found int	func main(){let f=x=>x;f("a");f(2)}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=1;if n!=nil{let f=()=>n+1;n=nil;f()}}
+operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=1;let clear=()=>{n=nil};if n!=nil{clear();print(n+1)}}
+function expects 1 arguments, found 0	wrong argument count for function value or no matching parameter list	func main(){let f=(x:int)=>x;f()}
+expected int, found void	expected int, found void	func main(){let f=()->int=>{}}
+recursive inferred function type	recursive inferred function type	func main(){let f=x=>x(x)}
+expected void, found int	expected void, found int	func main(){let f=()=>{defer {return 3};4}}
+expected bool, found int	expected bool, found int	func main(){let a=[1].filter(x=>x+2)}
+map callback must return a value	map callback must return a value	func main(){let a=[1].map(x=>print(x))}
+expected func(float, int) -> float, found func(float, int) -> int	reduce callback must preserve the accumulator type	func main(){let a=[1].reduce((v:float,x:int)->int=>x,1.5)}
+expected int, found string	expected int, found string	func main(){let f:func(int)->int=(x:string)=>2}
+expected int, found i8	expected int, found i8	func main(){let a:int=1;let b:i8=2;let f=(x,y)=>x+y;f(a,b)}
+expected i8, found int	expected i8, found int	func main(){let a:i8=1;let b:int=2;let f=(x,y)=>x<<y;f(a,b)}
+expected nil, found int	expected nil, found int	func main(){let f=x=>x;f(nil);f(1)}

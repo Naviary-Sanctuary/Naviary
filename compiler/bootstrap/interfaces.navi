@@ -1,0 +1,73 @@
+class Rectangle(x:int,y:int,width:int,height:int){}func drawRect(x:int,y:int,w:int,h:int){}func drawText(s:string,x:int,y:int){}
+interface Drawable {
+    func draw()
+    func getBounds() -> Rectangle
+}
+
+interface Clickable {
+    func onClick(x: int, y: int)
+}
+
+// Interface implementation
+class Button(x: int, y: int, label: string, width:int, height:int): Drawable, Clickable {
+    func draw() {
+        // Access fields using this
+        drawRect(this.x, this.y, this.width, this.height)
+        drawText(this.label, this.x + 10, this.y + 15)
+    }
+
+    func getBounds() -> Rectangle {
+        Rectangle(this.x, this.y, this.width, this.height)
+    }
+
+    func onClick(x: int, y: int) {
+        if this.contains(x, y) {
+            print("Button {this.label} clicked at ({x}, {y})")
+        }
+    }
+
+    func contains(x: int, y: int) -> bool {
+        x >= this.x && x <= this.x + this.width &&
+        y >= this.y && y <= this.y + this.height
+    }
+}
+
+interface Resident {
+    func name() -> string
+}
+
+interface Located {
+    func location() -> string
+}
+
+interface Tracked: Resident, Located {}
+class Aviary(mut room: string) {
+    func location() -> string {this.room}
+}
+class Macaw(mark: string, room: string): Aviary(room), Tracked {
+    func name() -> string {this.mark}
+}
+class Flock(mut bird: Resident?) {}
+
+func resident() -> Resident {Macaw("young","north")}
+
+func main() {
+    let button=Button(0,0,"A",50,50)
+    let drawable:Drawable=button
+    let clickable:Clickable=button
+    drawable.draw()
+    clickable.onClick(2,3)
+    print(drawable.getBounds().width)
+    const flock=Flock(resident())
+    for i in 0..700 {const temporary=Macaw(toString(i),"temporary")}
+    print(flock.bird?.name() ?? "absent")
+    flock.bird=resident()
+    for i in 0..700 {const temporary=Macaw(toString(i),"temporary")}
+    const bird:Resident=flock.bird ?? resident()
+    const located=bird as Located
+    print(located.location())
+    const tracked=located as Tracked
+    print(tracked.name())
+    print(bird is Located)
+    print(tracked is Drawable)
+}

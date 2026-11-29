@@ -1,0 +1,37 @@
+declaration requires an initializer, found ";"	field label requires an initializer	class A{let nums:int[];const label:string?;let next:A?}func main(){const a=A();a.nums.append(9);print(a.nums[0]);print(a.label==nil);print(a.next==nil)}
+class invalid.A: field 'a' requires an explicit type for this initializer	field a requires an explicit type	class A{const a=[1.0,3]}func main(){}
+class invalid.A: field 'a' requires an explicit type for this initializer	field a requires an explicit type	class A{let a=[]}func main(){}
+class invalid.A: field 'n' requires an explicit type for this initializer	field n requires an explicit type	class A{let n=1+2}func main(){}
+class invalid.A: field 'a' requires an explicit type for this initializer	field a requires an explicit type	class A(n:int){let a=n}func main(){}
+class invalid.A: field 'f' requires an explicit type for this initializer	field f requires an explicit type	class A{const f=now()}func now()->int{4}func main(){}
+class invalid.A: 'n' requires an initializer	field n requires an initializer	class A{let n:int}func main(){}
+class invalid.A: alter: immutable field 'n'	assignment requires a mutable variable or array index	class A{const n=4;func alter(){this.n=9}}func main(){}
+class invalid.A: field 'n' read before initialization	field read before initialization	class A{const m:int=this.n+2;const n=4}func main(){}
+class invalid.A: field 'n' read before initialization	field read before initialization	class A{const n:int=this.n}func main(){}
+class invalid.A: cannot use this before initialization finishes	cannot use this before initialization finishes	class A{const copy:A=this}func main(){}
+class invalid.A: cannot use this before initialization finishes	cannot use this before initialization finishes	class A{const n:int=this.get();func get()->int{4}}func main(){}
+class invalid.A: undefined variable 'n'	unknown variable n	class A{const n=4;const m:int=n}func main(){}
+class invalid.B: immutable field 'n'	assignment requires a mutable variable or array index	func effect(x:int)->int{print(x);x}class A(n:int){const first:int=effect(n);const second:int=effect(this.first+1)}class B(n:int):A(n+1){const last:int=effect(n+10);constructor(s:string){super(5);this.n=4}}func main(){let a=B(2);print(a.last)}
+class invalid.A: field 'value' read before initialization	field read before initialization	class A(n:int){const value:int=9;constructor(s:string){this.n=this.value}}func main(){}
+class invalid.A: undefined variable 'z'	unknown variable z	class A(n:int){const v:int=z;constructor(z:string){this.n=4}}func main(){}
+class invalid.A: undefined variable 'start'	unknown variable start	class A{const start=8;n:int;let x:int=start}func main(){}
+class invalid.B: field 'n' conflicts with inherited field	field conflicts with inherited field n	class A{let n=2}class B:A{let n=3}func main(){}
+class invalid.A: duplicate field 'n'	field conflicts with inherited field n	class A(n:int){const n=4}func main(){}
+class invalid.A: return outside a function	return outside a function	class A{let n:int={return 3;4}}func main(){}
+declaration requires an initializer, found "}"	field seen requires an initializer	class A{const seen:int[]}func main(){const a=A();a.seen.append(2);print(a.seen[0])}
+class invalid.A: undefined variable 'a'	unknown variable a	class A{const a:int=2;let b:int=a+1}func main(){}
+class invalid.A: assignment requires a mutable variable, field, or index	assignment requires a mutable variable or array index	class A(mut n:int){let value:int={n=9;n}}func main(){print(A(4).value)}
+class invalid.A: field 'item' requires an explicit type for this initializer	field item requires an explicit type	class A{const item=-1e2}func main(){}
+class invalid.A: field 'item' requires an explicit type for this initializer	field item requires an explicit type	class A{const item=[[1],[]]}func main(){}
+class invalid.A: immutable field 'f'	assignment requires a mutable variable or array index	class A{const f=8;let m:int={this.f=3;this.f}}func main(){}
+class invalid.B: Private member 'invalid.A.n' is inaccessible	inaccessible field n	class A{private let n=4}class B:A{let x:int=this.n}func main(){}
+class invalid.A: cannot use this before initialization finishes	cannot use this before initialization finishes	class A{func test()->int{2};let t:int=this.test()}func main(){}
+class invalid.B: cannot call super methods before initialization finishes	cannot use this before initialization finishes	class A{func test()->int{2}}class B:A{let t:int=super.test()}func main(){}
+class invalid.A: cannot use this before initialization finishes	cannot use this before initialization finishes	class A{func test()->int{2};let x:int=3;let t:int={const v=this;v.test()}}func main(){}
+class invalid.A: result propagation outside a function	result propagation outside a function	func value()->Result<int,string>{Ok(3)}class A{let n:int=value()?}func main(){}
+class invalid.A: field 'x' read before initialization	field read before initialization	class A(n:int){let x:int=n;constructor(){this.x=this.x;this.n=3}}func main(){}
+class invalid.B: Private member 'invalid.A.n' is inaccessible	inaccessible field n	class A{private const n=4}class B(m:int):A{constructor(){this.n=4;this.m=3}}func main(){}
+field 'count' read before initialization	field read before initialization	class Bird(){const read:func()->int=()=>this.count;const count=3} func main(){}
+cannot use this before initialization finishes	cannot use this before initialization finishes	class Bird(){const f:func()->Bird=()=>this} func main(){}
+cannot use this before initialization finishes	cannot use this before initialization finishes	class Bird(){const count=3;const f:func()->int=()=>this.call();func call()->int{this.count}} func main(){}
+cannot use this before initialization finishes	cannot use this before initialization finishes	class Bird(){const f:func()->int=()=>{let inner=()=>this.f();inner()}} func main(){}

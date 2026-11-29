@@ -1030,9 +1030,14 @@ impl<'a> Frame<'a> {
             }
             ExprKind::Record(_, fields) => {
                 let constructor = if self.syms.ir.runtime_shapes {
+                    // A named optional record literal allocates its concrete record shape.
+                    let mut shape = ty;
+                    while let Type::Optional(inner) = shape {
+                        shape = inner;
+                    }
                     format!(
                         "na_record((size_t)({}).as.i)",
-                        self.syms.type_token(ty, &self.type_vars)
+                        self.syms.type_token(shape, &self.type_vars)
                     )
                 } else {
                     "na_map()".into()

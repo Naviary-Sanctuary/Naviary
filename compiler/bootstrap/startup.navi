@@ -1,0 +1,16 @@
+import global_branch.greeting;
+
+print("entry")
+let calls = 0
+defer print(calls)
+
+func main() {
+    print(greeting)
+    print(calls)
+    calls += 1
+    defer print("main cleanup")
+}
+
+const offset = 2
+print(offset)
+calls += offset

@@ -1,0 +1,12 @@
+an enum needs at least one variant, found "func"	an enum needs at least one variant	enum State{} func main(){}
+duplicate enum variant, found "}"	duplicate enum variant	enum State{Empty,Empty} func main(){}
+expected ',' between variants, found "B"	expected ',' between variants	enum State{A(int) B(int)} func main(){}
+void cannot be used as a value type	void parameter	enum State{X(void)} func main(){}
+unknown type 'Absent'	unknown type Absent	enum State{X(Absent)} func main(){}
+cannot extend sealed enum '	cannot extend sealed enum State	enum State{Empty} class Forged():State{} func main(){}
+non-exhaustive match on 	non-exhaustive match on Tree	enum Tree{Leaf(bool),Empty} func f(v:Tree)->int{match v{Leaf(false)=>1,Empty=>0}} func main(){}
+wrong enum pattern arity	wrong enum pattern arity	enum Tree{Leaf(bool),Empty} func f(v:Tree)->int{match v{Leaf(a,b)=>1,_=>0}} func main(){}
+wrong enum pattern arity	wrong enum pattern arity	enum Tree{Leaf(bool),Empty} func f(v:Tree)->int{match v{Empty(a,b)=>1,_=>0}} func main(){}
+unknown variant '	unknown variant m0_Missing	enum Tree{Leaf(bool),Empty} enum Other{Missing} func f(v:Tree)->int{match v{Missing=>1,_=>0}} func main(){}
+expected bool, found int	expected bool, found int	enum Tree{Leaf(bool),Empty} func main(){let v:Tree=Leaf(1)}
+duplicate declaration 'Empty'	duplicate declaration Empty	enum A{Empty} enum B{Empty} func main(){}

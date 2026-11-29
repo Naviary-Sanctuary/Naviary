@@ -1,0 +1,32 @@
+@Callable
+@Stateful
+class Counter(mut offset:int) {
+    func add(n:int)->int {this.offset+n}
+    static func twice(n:int)->int {n*2}
+}
+
+func positive(n:int)->bool {n>0}
+func plus(a:int,b:int)->int {a+b}
+func total(n:int,...items:int)->int {n+items.sum()}
+func length(items:string[])->int {items.length()}
+func make()->func(int)->int {Counter::twice}
+const initial:func(int)->int=Counter::twice
+
+func main() {
+    let counter=Counter(3)
+    const bound=counter.add
+    counter.offset=5
+    let i=0
+    while i<500 {Counter(i);i+=1}
+    print(hasDecorator(counter,"Callable"))
+    print(hasDecorator(counter,"Other"))
+    print(bound(2))
+    let items=[-1,0,2,3]
+    print(items |> filter(positive) |> map(initial) |> reduce(plus,1))
+    print(3 |> make())
+    print([] |> length)
+    let packed:func(int,int[])->int=total
+    print(packed(2,[3,4]))
+    let entries=items.enumerate()
+    for value,index in entries {print(index+value)}
+}

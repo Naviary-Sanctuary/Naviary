@@ -1,0 +1,3 @@
+export enum BirdState { Egg, Hatchling(string), Pair(BirdState,BirdState) }
+
+export func singleton()->func()->BirdState { Egg }

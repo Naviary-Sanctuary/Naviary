@@ -1,0 +1,4 @@
+expected expression	expected one character	func main(){print('한글')}
+expected expression	expected one character	func main(){print('')}
+invalid character escape	invalid character escape	func main(){print('\z')}
+unclosed block comment	unclosed block comment	func main(){/*unterminated

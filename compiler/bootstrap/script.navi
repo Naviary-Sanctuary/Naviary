@@ -1,0 +1,9 @@
+print("script")
+let labels = ["Rio", "Kiki"]
+for label in labels {
+    defer print(label)
+}
+const answer = 20 + 22
+print(answer)
+return
+print("unreachable")

@@ -1,0 +1,46 @@
+type Notes={name:string,tags?:string[]}
+class Bird(name:string){}
+class Parrot(name:string,wings:int):Bird(name){}
+
+class Finch(name:string):Bird(name){}
+func choose(flag:bool)->Bird {match flag {true=>Finch("Pip"),false=>Parrot("Rio",2)}}
+
+func describe(value:Bird)->func()->string {
+    match value {
+        Parrot{name,wings:2,..} => ()=>name,
+        Bird{name,..} => ()=>name
+    }
+}
+func quadrant(p:Result<(bool,bool),string>)->int {
+    match p {Ok(true,_)=>1, Ok(false,true)=>2, Ok(false,false)=>3, Err(_)=>0}
+}
+func byte(n:i8)->int {match n {-128..0=>0,0.. =>1}}
+func run(a:int[])->string {
+    match a {
+        []=>"empty", [only]=>"one {only}",
+        [head,...middle,last] if middle.length()>0 => "{head}/{middle.sum()}/{last}",
+        [head,...,last] => "{head}/{last}"
+    }
+}
+func optional(r:Result<int,string>)->int? { match r {Ok(v)=>v,Err(_)=>nil} }
+func main() {
+    print(optional(Ok(4))??0);print(optional(Err("missing"))??0)
+    print(choose(true).name);print(choose(false).name)
+    let f=describe(Parrot("리오",2))
+    for i in 0..900 {let words=["x",toString(i),f()];words.append(f())}
+    print(f())
+    print(quadrant(Ok((false,true))))
+    print(quadrant(Err("no")))
+    print(byte(-128));print(byte(127))
+    print(run([]));print(run([1]));print(run([1,2]));print(run([1,2,3,4]))
+    let n:Notes={name:"Rio",tags:["tame"]}
+    print(match n {Notes{name:"Rio",tags,..} as bird=>bird.name+toString((tags??[]).length()),_=>"other"})
+    print(match "hi" {"hello" as s | "hi" as s=>s,_=>"-"})
+    print(match '🦜' {'가'..='힣'=>"ko",'🦜'..='🦜'=>"parrot",_=>"other"})
+    let log:int[]=[]
+    print(match 3 {x if {log.append(1);false}=>0,x if {log.append(2);true}=>x*2,_=>0})
+    print(log.sum())
+    let v:int?=3
+    if v==nil {return}
+    print(match v {nil=>0,n=>n??7})
+}

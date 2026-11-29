@@ -1,0 +1,16 @@
+async requires a call, found "}"	async requires a call	func main(){let t=async 5}
+async requires a call, found "}"	async requires a call	func main(){let n=3;let t=async (n)}
+expected int, found Task<int>	expected int, found Task<int>	func work()->int{2} func main(){let t:int=async work()}
+function invalid.join: Task requires one result type	Task requires type arguments	func join(t:Task){}func main(){}
+function invalid.join: Task requires one result type	Task requires one type argument	func join(t:Task<int,string>){}func main(){}
+int has no method 'await'	unknown variable )	func main(){let n=3;print(n.await())}
+await expects 0 arguments, found 1	expected ), found 2	func f(){}func main(){let t=async f();t.await(2)}
+expected int, found void	expected int, found void	func f(){}func main(){let t=async f();let n:int=t.await()}
+Task<int> has no field 'await'	expected (, found )	func f()->int{3}func main(){let f=async f();print(f.await)}
+async requires a call, found "}"	async requires a call	func f()->int{3}func main(){let t=async {f()}}
+async requires a call, found ";"	async requires a call	func f()->int{3}func main(){let t=async (f);f()}
+async requires a call, found "}"	async requires a call	class Bird(n:int){}func main(){let t=async Bird(3).n}
+async requires a call, found "}"	async requires a call	func f(n:int)->int{n}func main(){let t=async (3 |> f)}
+expected Task<string>, found Task<int>	expected Task<string>, found Task<int>	func f()->int{1}func main(){let t=async f();let other:Task<string>=t}
+expected int, found Task<int>	expected int, found Task<int>	func f()->int{1}func main(){let t=async f();let n:int=t}
+async requires a call, found "}"	async requires a call	func f()->int{1}func main(){let t=async f();let n=async t}

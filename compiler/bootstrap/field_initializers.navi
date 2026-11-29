@@ -1,0 +1,49 @@
+class Chick(label: string) {}
+func hatch(label: string) -> Chick {print(label);Chick(label)}
+
+class Parent(name: string) {
+    protected let chick: Chick = hatch(name)
+    const sound = "Hello {name}"
+    let visits: int[]
+    let last: Chick?
+    const stripes = [[1,2],[3,4]]
+    func describe() -> string {this.chick.label}
+}
+
+class Brood(name: string, color: string): Parent(name) {
+    private let newest: Chick = hatch(this.chick.label + "/" + color)
+    const details: string = this.newest.label
+    constructor(count: int) {
+        super("parent")
+        this.color = toString(count)
+        print(this.details)
+    }
+    override func describe() -> string {super.describe()+"/"+this.details}
+}
+
+class Census(age:int) {
+    let total: int = age + this.age
+    constructor(label:string) {
+        this.age = {const size=label.length();size+1}
+        print(this.total)
+    }
+}
+class Reader(n:int) {
+    const first:int=n+1
+    const f:func()->int = ()=>{const read=()=>this.first;return read()}
+}
+func home() -> Parent {Brood(4)}
+func main() {
+    print(Reader(6).f())
+    const flock = home()
+    flock.visits.append(7)
+    for i in 0..700 {const chick=Chick(toString(i))}
+    flock.last = Chick("new")
+    for i in 0..700 {const chick=Chick(toString(i))}
+    print(flock.describe())
+    print(flock.sound)
+    print(flock.visits[0])
+    print(flock.last?.label ?? "absent")
+    print(flock.stripes[1][0])
+    print(Census("abc").total)
+}

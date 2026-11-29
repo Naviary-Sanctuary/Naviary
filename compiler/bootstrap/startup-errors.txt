@@ -1,0 +1,13 @@
+undefined variable 'n'	unknown variable n	{let n=1;print(n)};print(n)
+duplicate local 'n'	duplicate local n	let n=1;func main(){let n=2;print(n)}
+undefined variable 'n'	unknown variable n	let n=1;const g=n;print(g)
+undefined variable 'x'	unknown variable x	let x=3;func f()->int{x};print(f())
+undefined variable 'n'	unknown variable n	print(n);let n=3
+expected void, found int	expected void, found int	print(0);return 7
+main must take no arguments and return void or int	invalid entry point	print(1);func main(n:int){}
+main must take no arguments and return void or int	invalid entry point	print(1);func main()->string{"bad"}
+loop control outside a loop	loop control outside loop	break
+loop control outside a loop	loop control outside loop	continue;func main(){}
+duplicate declaration 'main'	duplicate declaration main	const main=5;print(main)
+executable statements belong in the entry module	executable statements belong in the entry module	import startup_dependency.value;print(value)
+expected int, found string	expected int, found string	let n:int="label";print(n)

@@ -23,7 +23,7 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples; do
+for sample in field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records; do
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
     (cd "$base" && "$work/stage3" < "$sample.navi") > "$work/$sample.c"
     "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
@@ -34,27 +34,29 @@ for sample in arguments spread_length globals global_cycle defer flock width cla
         "${NAVIARY_PYTHON:-python3}" "$base/check_diagnostics.py" --failure "$error" "$work/reference" "$work/$sample"
         continue
     fi
-    if [ "$sample" = classes ] || [ "$sample" = optionals ] || [ "$sample" = globals ] || [ "$sample" = defer ] || [ "$sample" = floats ] || [ "$sample" = results ] || [ "$sample" = collections ] || [ "$sample" = tuples ]; then
-        NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
-        grep -Eq 'major=[1-9][0-9]*' "$work/seed-gc"
-    else
-        "$work/reference" > "$work/expected"
-    fi
+    case "$sample" in
+        field_initializers|tasks|enums|patterns|lambdas|interfaces|inheritance|classes|optionals|globals|defer|floats|results|collections|callbacks|records|tuples)
+            NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
+            NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
+            grep -Eq 'major=[1-9][0-9]*' "$work/seed-gc"
+            grep -Eq 'major=[1-9][0-9]*' "$work/bootstrap-gc"
+            ;;
+        *)
+            "$work/reference" > "$work/expected"
+            "$work/$sample" > "$work/actual"
+            ;;
+    esac
     if [ "$sample" = flock ]; then test "$(cat "$work/expected")" = "Flock total 42"; fi
-    if [ "$sample" = classes ] || [ "$sample" = optionals ] || [ "$sample" = globals ] || [ "$sample" = defer ] || [ "$sample" = floats ] || [ "$sample" = results ] || [ "$sample" = collections ] || [ "$sample" = tuples ]; then
-        NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
-        grep -Eq 'major=[1-9][0-9]*' "$work/bootstrap-gc"
-    else
-        "$work/$sample" > "$work/actual"
-    fi
     cmp "$work/expected" "$work/actual"
-    if [ "$sample" = tuples ] || [ "$sample" = optionals ] || [ "$sample" = globals ] || [ "$sample" = defer ]; then
-        NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
-        NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
-        grep -Eq 'minor=[1-9][0-9]*' "$work/seed-gc"
-        grep -Eq 'minor=[1-9][0-9]*' "$work/bootstrap-gc"
-        cmp "$work/expected" "$work/actual"
-    fi
+    case "$sample" in
+        field_initializers|tasks|enums|patterns|lambdas|callbacks|records|tuples|optionals|globals|defer)
+            NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
+            NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
+            grep -Eq 'minor=[1-9][0-9]*' "$work/seed-gc"
+            grep -Eq 'minor=[1-9][0-9]*' "$work/bootstrap-gc"
+            cmp "$work/expected" "$work/actual"
+            ;;
+    esac
 done
 
 "${NAVIARY_PYTHON:-python3}" "$base/check_diagnostics.py" "$seed_compiler" "$work/stage3" "$work"

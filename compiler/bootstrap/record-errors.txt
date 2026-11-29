@@ -1,0 +1,20 @@
+duplicate record field	duplicate record field a	type R={a:int,a:string} func main(){}
+duplicate record field	duplicate record field n	func main(){print({n:1,n:2})}
+expected ',' between record fields	expected comma between record fields	type R={a:int b:int} func main(){}
+expected	expected int, found string	type A={n:int} func main(){let a:A={n:"wrong"}}
+expected	expected {n:int}, found {other:int}	type A={n:int} func main(){let a:A={other:3}}
+unknown initializer field	unknown initializer field y	type A={n:int} func main(){let a=A{n:1,y:2}}
+unknown record field	unknown record field other	type A={n:int} func main(){let a:A={n:1,other:3};print(a.other)}
+immutable field	immutable field n	func main(){let a={n:1};a.n=2}
+cyclic type alias	cyclic type alias A	type A=B type B=A func main(){}
+cyclic type alias	cyclic type alias A	type A={next:A?} func main(){}
+takes no arguments	type alias takes no arguments	type A=int type B=A<string> func main(){}
+unknown type	unknown type Unknown	type P=Unknown func main(){}
+void cannot be used	record field cannot be void	type P={n:void} func main(){}
+expected	expected {x:int}, found B	class B{private x:int} func use(p:{x:int}){} func main(){use(B(2))}
+missing initializer field	missing initializer field ct	class B(name:string,ct:int?){} func main(){let b=B{name:"r"}}
+record field cannot be void	record field cannot be void	func main(){let p={n:print("hi")}}
+expected	expected {n:i16}, found {n:i8}	type A={n:i8} type B={n:i16} func main(){let a:A={n:4};let b:B=a}
+unknown type	invalid named initializer type P	type P=int func main(){print(P{})}
+expected	expected {x:int}[], found {x:int,y:int}[]	type P={x:int} type Q={x:int,y:int} func main(){let a:Q[]=[{x:2,y:3}];let b:P[]=a}
+expected	expected Map<string,{x:int}>, found Map<string,{x:int,y:int}>	type P={x:int} type Q={x:int,y:int} func main(){let a=Map<string,Q>();let b:Map<string,P>=a}

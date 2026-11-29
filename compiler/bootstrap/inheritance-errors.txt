@@ -1,0 +1,27 @@
+inheritance cycle	inheritance cycle	class A:B{}class B:C{}class C:A{}func main(){}
+inheritance cycle	inheritance cycle	class A:A{}func main(){}
+unknown base 'int'	base must be a class	class A:int{}func main(){}
+only a class may extend a single concrete base	only one concrete base class is supported	class A{}class B{}class C:A,B{}func main(){}
+base constructor 'invalid.A' expects 1 arguments	wrong base constructor argument count	class A(n:int){}class B:A{}func main(){}
+expected int, found string	expected int, found string	class A(n:int){}class B(s:string):A(s){}func main(){}
+incorrect override declaration for 'f'	incorrect override declaration for f	class A{override func f()->int{2}}func main(){}
+incorrect override declaration for 'f'	incorrect override declaration for f	class A{func f()->int{1}}class B:A{func f()->int{2}}func main(){}
+method 'f' does not match invalid.A signature	incompatible override f	class A{func f()->int{1}}class B:A{override func f()->bool{false}}func main(){}
+method 'f' does not match invalid.A signature	incompatible override f	class A{func f()->int{1}}class B:A{static override func f()->int{3}}func main(){}
+method 'f' conflicts with inherited visibility	method conflicts with inherited visibility f	class A{private func f(){}}class B:A{override func f(){}}func main(){}
+method 'f' conflicts with inherited visibility	method conflicts with inherited visibility f	class A{func f(){}}class B:A{protected override func f(){}}func main(){}
+Private member 'invalid.A.n' is inaccessible	inaccessible field n	class A{private n:int}class B(n:int):A(n){func read()->int{this.n}}func main(){}
+Protected member 'invalid.A.n' is inaccessible	inaccessible field n	class A{protected n:int}class B(n:int):A(n){}func main(){print(B(4).n)}
+Private member 'invalid.A.f' is inaccessible	inaccessible method f	class A{private func f(){}}class B:A{func g(){super.f()}}func main(){}
+super requires a base class	super requires a base class	class A{func f(){super.f()}}func main(){}
+super requires an instance method	super requires an instance method	class A{func f(){}}class B:A{static func g(){super.f()}}func main(){}
+field 'n' conflicts with inherited field	field conflicts with inherited field n	class A(n:int){}class B(n:string):A(3){}func main(){}
+field 'n' conflicts with inherited field	field conflicts with inherited field n	class A(n:int){}class B(mut n:int):A(n){}func main(){}
+undefined variable 'value'	unknown variable value	class A(n:int){}class B(value:int):A(value){constructor(s:string){this.value=1}}func main(){}
+field 's' read before initialization	cannot use this before initialization finishes	class A(n:int){}class B(s:string):A(1){constructor(){super(this.s.length());this.s="s"}}func main(){}
+constructor must initialize fields	constructor leaves a required field uninitialized	class A(n:int){}class B(s:string):A(4){constructor(){super(5)}}func main(){}
+immutable field 'n'	assignment requires a mutable variable or array index	class A(n:int){}class B:A(3){constructor(){super(4);this.n=5}}func main(){print(B().n)}
+missing implementation of invalid.A.f	class must implement abstract method f	abstract class A{abstract func f()->int}class B:A{}func main(){}
+cannot instantiate abstract type 'invalid.A'	cannot instantiate abstract type A	abstract class A{func f()->int{3}}func main(){print(A().f())}
+direct call to abstract method 'f'	direct call to abstract method f	abstract class A{abstract func f()->int}class B:A{override func f()->int{super.f()}}func main(){}
+abstract and interface methods cannot have bodies, found "}"	abstract methods cannot have bodies	abstract class A{abstract func f()->int{3}}func main(){}

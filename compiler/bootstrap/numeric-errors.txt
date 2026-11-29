@@ -33,8 +33,8 @@ function main: invalid unary operator '~' for float	expected $integer, found flo
 function main: Range requires a signed integer element type	Range requires a signed integer element type	func main(){let x:Range<f32> = 0..3}
 function main: operator '..=' does not accept float and float	expected $integer, found float	func main(){print(0.0 ..= 2.0)}
 function main: expected int, found float	expected int, found float	func main(){let a=[1];print(a[0.0])}
-function main: cannot cast bool to f32	expected $number, found bool	func main(){print(true as f32)}
-function main: cannot cast float to bool	expected $number, found bool	func main(){print(1.0 as bool)}
+function main: cannot cast bool to f32	cannot cast bool to f32	func main(){print(true as f32)}
+function main: cannot cast float to bool	cannot cast float to bool	func main(){print(1.0 as bool)}
 function main: expected float, found bool	expected float, found bool	func main(){let a:float[]=[true]}
 function main: operator '%' does not accept f32 and f32	expected $integer, found f32	func main(){let v:f32=0.0; v %= 1}
 function main: expected f32, found float	expected f32, found float	func main(){let f:f32=0.0;let d:float=1; f += d}

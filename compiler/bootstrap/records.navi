@@ -1,0 +1,41 @@
+import record_types.{Named as BirdName, Wings, Parrot, describe};
+type OptionalBird = {age?: int}?
+type WingCounts = Wings
+type Envelope = {bird: BirdName, counts: WingCounts}
+const first: Envelope = {counts: {right: 6, left: 4}, bird: {name: "Rio", nickname: "R"}}
+
+func sound(bird: BirdName) -> string {
+    if bird is {nickname: string} {return (bird as {nickname: string}).nickname}
+    if bird is Parrot {return toString((bird as Parrot).wings.left)}
+    bird.name
+}
+func visit(steps: int[], n: int) -> int {steps.append(n); n}
+func inspect(value: {name?: string}) {
+    print(value is {name?: int, age?: int})
+    print(value is {name?: int, age?: string})
+}
+func main() {
+    let bird = OptionalBird{}
+    if bird != nil {inspect(bird)}
+    const steps: int[] = []
+    const wings = WingCounts{right: visit(steps, 2), left: visit(steps, 1)}
+    const pip = Parrot{wings: wings, name: "Pip"}
+    print(steps[0]); print(steps[1])
+    print(describe(pip)); print(describe(BirdName{city: "?", name: "Jo"}))
+    print(sound(first.bird)); print(sound(pip))
+    print((first.counts.left, first.counts.right).1)
+    const birds: BirdName[] = [first.bird, pip]
+    const table: Map<string, BirdName> = Map<string,BirdName>()
+    let i = 0
+    while i < 600 {
+        const item = {id: i, name: "bird" + toString(i)}
+        birds.append(item); table.set(item.name, item)
+        i += 1
+    }
+    print(birds[0].name); print(birds[1].name)
+    const last = table.get("bird599") ?? first.bird
+    print((last as {id: int}).id)
+    print(last.city)
+    let absent: BirdName?
+    print(absent?.name); print(absent is Envelope?)
+}

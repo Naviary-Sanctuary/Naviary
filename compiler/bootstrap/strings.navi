@@ -19,4 +19,8 @@ second")
     const digits = "\07"
     print(digits.length())
     print(digits.at(1))
+    print('🦜')
+    print('\0'.length())
+    print('\''+"'")
+    print(3/* '/' and "🦜" are inside this comment */+4)
 }

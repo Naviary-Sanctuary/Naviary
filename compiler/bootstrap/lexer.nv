@@ -1,23 +1,27 @@
 import std.io.readFile;
 extern func getchar() -> i32
 
-const glyphs: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\{|\}~"
+export const glyphs: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\{|\}~"
 export const tokens: string[] = []
 
 export const tokenLines: int[] = []
+export const adjacentBraces: Set<int> = Set<int>()
 
 export func lex(path: string) {
     let source = ""
     if path != "" {
         source = match readFile(path) {Ok(text) => text, Err(reason) => panic(path + ": " + reason)}
     }
-    const operators = " .. ... ..= -> => == != <= >= && || :: := ?? ?. ** << >> >>> += -= *= /= %= **= &= |= ^= <<= >>= >>>= "
+    const operators = " .. ... ..= -> => == != <= >= && || |> :: := ?? ?. ** << >> >>> += -= *= /= %= **= &= |= ^= <<= >>= >>>= "
     const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
     let i = 0
     let word = ""
     let quoted = false
     let escaped = false
     let comment = false
+    let blockComment = false
+    let blockStar = false
+    let character = -1
     let name = false
     let number = ""
     let remaining = 0
@@ -34,6 +38,7 @@ export func lex(path: string) {
         let ch = ""
         if path == "" {
             const c = getchar()
+            const firstByte=remaining==0
             if remaining > 0 {
                 if c < low || c > high {panic("invalid UTF-8 source")}
                 remaining = remaining - 1
@@ -50,10 +55,15 @@ export func lex(path: string) {
                 if c == 244 {high = 143}
             }
             if c >= 127 || c >= 0 && c < 32 && c != 9 && c != 10 && c != 13 {
-                if quoted && !escaped {
+                if (quoted || character>=0) && !escaped {
+                    if character>=0 && firstByte {
+                        if character!=0 {panic("expected one character")}
+                        character=1
+                    }
                     // Fixed-width C octal escapes preserve the UTF-8 bytes before any following digits.
                     word = word + "\\" + toString(c / 64) + toString(c / 8 % 8) + toString(c % 8)
-                } else if !comment {panic("invalid non-ASCII token")}
+                } else if !comment && !blockComment {panic("invalid non-ASCII token")}
+                blockStar=false
                 continue
             }
             if c >= 32 && c < 127 {ch = glyphs.at(c as int - 32)}
@@ -64,15 +74,59 @@ export func lex(path: string) {
             ch = source.at(i)
             i = i + 1
             if !glyphs.contains(ch) && ch != "\t" && ch != "\n" && ch != "\r" {
-                if quoted && !escaped {
+                if (quoted || character>=0) && !escaped {
+                    if character>=0 {
+                        if character!=0 {panic("expected one character")}
+                        character=1
+                    }
                     if ch == "\0" {word = word + "\\000"}
                     else {word = word + ch}
                 }
-                else if !comment {panic("invalid non-ASCII token")}
+                else if !comment && !blockComment {panic("invalid non-ASCII token")}
+                blockStar=false
                 continue
             }
         }
-        if ch == "\n" {line = line + 1}
+        if ch == "\n" {
+            line += 1
+            // A statement return ends at the first newline outside its operand.
+            if !quoted {
+                if word == "return" {word = "$return"}
+                else if word == "" && tokens.length() > 0 && tokens[tokens.length()-1] == "return" {tokens[tokens.length()-1] = "$return"}
+            }
+        }
+        if blockComment {
+            if ch=="" {panic("unclosed block comment")}
+            if blockStar && ch=="/" {blockComment=false}
+            blockStar=ch=="*"
+            continue
+        }
+        if character>=0 {
+            if ch=="" {panic("unclosed character literal")}
+            if character==1 {
+                if ch!="'" {panic("expected one character")}
+                tokens.append(word+"\"")
+                word=""
+                character=-1
+            } else if escaped {
+                if !"nrt0'\\".contains(ch) {panic("invalid character escape")}
+                if ch=="0" {word+="\\000"}
+                else if ch=="'" {word+="'"}
+                else {word+="\\"+ch}
+                escaped=false
+                character=1
+            } else if ch=="\\" {escaped=true}
+            else {
+                if ch=="\n" {word+="\\n"}
+                else if ch=="\r" {word+="\\r"}
+                else if ch=="\t" {word+="\\t"}
+                else if ch=="\"" {word+="\\\""}
+                else if ch=="?" {word+="\\?"}
+                else {word+=ch}
+                character=1
+            }
+            continue
+        }
         if quoted {
             if ch == "" {panic("unterminated string literal")}
             if escaped {
@@ -151,12 +205,14 @@ export func lex(path: string) {
                     continue
                 }
             } else if ch != "" && name && letters.contains(ch) {word = word + ch; continue}
+            if word=="/" && ch=="*" {word="";blockComment=true;blockStar=false;continue}
             if word == "/" && ch == "/" {word = ""; comment = true; continue}
             if !name && ch != "" && operators.contains(" " + word + ch + " ") {
                 word = word + ch
                 continue
             }
             tokens.append(word)
+            if ch == "\{" && name && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(word.at(0)) {adjacentBraces.add(tokens.length())}
             word = ""
             number = ""
         }
@@ -175,6 +231,7 @@ export func lex(path: string) {
         }
         if ch != " " && ch != "\t" && ch != "\r" && ch != "\n" {
             word = ch
+            if ch=="'" {word="\"";character=0;name=false;continue}
             name = letters.contains(ch)
             if "0123456789".contains(ch) {number = "whole"}
             quoted = ch == "\""

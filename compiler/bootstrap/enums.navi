@@ -1,0 +1,20 @@
+import enum_states as birds;
+import enum_states.{Egg as Unhatched, Hatchling, Pair as Nest};
+enum Observation { Seen(string,int), Missing }
+func show(b:birds.BirdState)->string {
+    match b {
+        Unhatched => "egg", Hatchling(name)=>name,
+        Nest(birds.Egg,Hatchling(name)) => "new "+name,
+        Nest(first,second) => show(first)+"/"+show(second)
+    }
+}
+func classify(o:Observation)->int {
+    match o {Seen("Rio",n) if n>0 => n, Seen(_,_) => 0, Missing() => -1}
+}
+func main() {
+    let state=Nest(Nest(Unhatched,Hatchling("Rio")),birds.singleton()())
+    for i in 0..900 {let observations=[Seen("bird",i),Missing];observations.append(Seen("Rio",i))}
+    print(show(state));print(classify(Missing));print(classify(Seen(value1:4,value0:"Rio")))
+    let hatch:func(string)->birds.BirdState=Hatchling
+    print(show(hatch("Pip")))
+}

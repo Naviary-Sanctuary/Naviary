@@ -15,8 +15,9 @@ if sys.argv[1] == "--failure":
 seed, bootstrap, work = sys.argv[1:]
 source = Path(work) / "invalid.navi"
 control = b'class Bird(name: string) {} func main() {let x: Bird? = Bird("x"); print(x?.name ?? "absent")}\r\n'
+(Path(work) / "startup_dependency.nv").write_bytes(b'export const value=3 print(value)\r\n')
 cases = [("control", 0, b"", b"", control)]
-for group in ("global", "defer", "class", "optional", "numeric", "result", "collection", "tuple", "argument"):
+for group in ("field", "task", "enum", "pattern", "interface", "inheritance", "startup", "callback", "text", "global", "defer", "class", "optional", "numeric", "result", "collection", "tuple", "argument", "record", "lambda"):
     fixture = Path(__file__).with_name(f"{group}-errors.txt")
     rows = fixture.read_bytes().splitlines(keepends=True)
     if not rows:
@@ -26,7 +27,7 @@ for group in ("global", "defer", "class", "optional", "numeric", "result", "coll
 for group, number, seed_error, stage_error, program in cases:
     source.write_bytes(program)
     reference = subprocess.run([seed, "check", source], capture_output=True, timeout=30)
-    stage = subprocess.run([bootstrap], input=program, capture_output=True, timeout=30)
+    stage = subprocess.run([bootstrap], input=program, cwd=source.parent, capture_output=True, timeout=30)
     if group == "control":
         if reference.returncode == stage.returncode == 0 and b"int main(void)" in stage.stdout:
             continue
@@ -46,7 +47,7 @@ for invalid in (b"\xc0\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xe2\x82"):
     program = b'// ' + invalid
     source.write_bytes(program)
     reference = subprocess.run([seed, "check", source], capture_output=True, timeout=30)
-    stage = subprocess.run([bootstrap], input=program, capture_output=True, timeout=30)
+    stage = subprocess.run([bootstrap], input=program, cwd=source.parent, capture_output=True, timeout=30)
     if (reference.returncode != 1 or b"UTF-8" not in reference.stderr
             or stage.returncode != 1 or b"invalid UTF-8 source" not in stage.stderr):
         sys.exit(f"Invalid UTF-8 {invalid.hex()}, seed {reference.returncode} {reference.stderr!r}, "

@@ -1,0 +1,71 @@
+import lambda_values.{Label, unpack};
+class Bird(label:string) {}
+func counter(start:int)->func()->int {
+    let total=start;
+    ()=>{defer {total+=1};total}
+}
+func keeper(bird:Bird)->func()->string { ()=>bird.label }
+func apply(value:int,f:func(int)->int)->int {f(value)}
+class Choice(n:int) {
+    constructor(f:func(int)->int){this.n=f(3)}
+    constructor(f:func(string)->int){this.n=f("Rio")}
+    constructor(f:func()->int){this.n=f()}
+}
+class Parent(n:int) {func read()->int {this.n}}
+class Child(n:int):Parent(n) {
+    override func read()->int {this.n+1}
+    func inherited()->func()->int {()=>super.read()}
+}
+interface NameReader {func read()->int}
+class NameLength(name:string):NameReader {func read()->int {this.name.length()}}
+func main(){
+    let add=(a,b)=>a+b
+    print(add(2,3))
+    let concat=(a,b)=>a+b
+    print(concat("Ri","o"))
+    let three=(x:int)->int=>x*3
+    print(apply(4,three))
+    let nest=x=>y=>x+y
+    print(nest(3)(4))
+    let first=counter(11)
+    let second=counter(20)
+    print(first());print(first());print(second())
+    let kept:func()->string=keeper(Bird("survived"))
+    let birds:func()->string[] = ()=>["unrelated"]
+    let callbacks=[keeper(Bird("first"))]
+    for i in 0..160 {callbacks.append(keeper(Bird(toString(i))))}
+    print(kept());print(callbacks[112]());print(birds()[0])
+    let seen=0;
+    [1,2,3].filter(x=>x>1).map(x=>x*2).forEach(x=>{seen+=x})
+    print(seen)
+    print([1,2,3].reduce((sum,x)=>sum+x,7))
+    let nested:func()->func()->int=()=>{
+        let n=0;
+        ()=>{n+=1;n}
+    }
+    let inc=nested()
+    print(inc());print(inc())
+    let delayed=0
+    {
+        defer print(delayed)
+        let set=()=>{defer {delayed+=2};delayed=2}
+        set()
+    }
+    print(delayed)
+    print(Label("module").reader()())
+    print(unpack(xs=>xs.sum()))
+    let identity=x=>x
+    print(identity(nil))
+    print([1,2].reduce((a,b)=>a.toUpper()+toString(b),"a"))
+    let rows=[1,2].map(x=>(y:int)=>x+y)
+    print(rows[0](2))
+    let optional:func(int?)->int=x=>{if x!=nil {return x};-1}
+    print(optional(nil));print(optional(8))
+    print(Choice(x=>x.length()).n);print(Choice(()=>6).n)
+    print(Child(6).inherited()())
+    let reader:NameReader=NameLength("Rio")
+    print((()=>reader.read())())
+    let wrap=x=>({n:x});print(wrap(4).n)
+    print("input" |> (x=>x+"!"))
+    let append=x=>y=>x+y;print("a" |> append("z"))
+}

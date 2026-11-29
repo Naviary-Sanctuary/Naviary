@@ -1,0 +1,15 @@
+non-exhaustive match on bool	non-exhaustive boolean match	func main(){let b:bool=true;print(match b {true=>1})}
+non-exhaustive match on bool?	non-exhaustive match on bool?	func main(){let b:bool?;print(match b {true=>1,false=>2})}
+non-exhaustive match on i8	non-exhaustive match on i8	func main(){let b:i8=5;print(match b {-128..0=>1,1.. =>2})}
+non-exhaustive match on Result<bool, string>	non-exhaustive Result match	func main(){let r:Result<bool,string>=Ok(true);print(match r {Ok(true)=>1,Err(_)=>2})}
+non-exhaustive match on bool[]	non-exhaustive match on bool[]	func main(){let a=[true,false];print(match a {[]=>0,[true,...]=>1})}
+duplicate pattern binding 'x'	duplicate pattern binding x	func main(){print(match [1,2] {[x,x]=>1,_=>0})}
+alternative patterns must bind the same names	alternative patterns must bind the same names	func main(){print(match [1,2] {[x] | [y]=>1,_=>0})}
+alternative binding types differ	alternative binding types differ	func main(){let r:Result<int,string>=Ok(2);print(match r {Ok(x) | Err(x)=>1,_=>0})}
+empty pattern range	empty pattern range	func main(){print(match 3{5..2=>1,_=>0})}
+invalid character range	invalid character range	func main(){print(match "x"{'z'..'z'=>1,_=>0})}
+duplicate array rest pattern, found "y"	duplicate array rest pattern	func main(){let a=[1];print(match a{[...x,...y]=>1,_=>0})}
+invalid character range	invalid character range	func main(){print(match "x"{'x'.."ab"=>1,_=>0})}
+unknown pattern field 'bad'	unknown pattern field bad	class Bird(name:string){}func main(){print(match Bird("R"){Bird{bad,..}=>1,_=>0})}
+non-exhaustive match on bool[]	non-exhaustive match on bool[]	func main(){print(match [true]{[true,...] if true=>1, []=>0,[false,...]=>2})}
+unrelated record pattern type	unrelated record pattern type	type Row={x:int};type Detailed={x:int,y:int};func main(){let a:Row={x:1};print(match a{Detailed{..}=>1,_=>0})}

@@ -1,0 +1,110 @@
+class Animal(name: string) {
+    func speak() -> string {
+        "Some sound"
+    }
+
+    func move() {
+        print("{this.name} is moving")
+    }
+}
+
+class Dog(name:string, breed: string): Animal(name) {
+
+    // secondary constructor
+    constructor(name: string, breed: string) {
+        super(name)
+        this.breed = breed
+    }
+
+    // Method override
+    override func speak() -> string {
+        "Woof!"
+    }
+
+    func wagTail() {
+        print("{this.name} is wagging tail")
+    }
+}
+
+// Polymorphism
+let animals: Animal[] = [
+    Dog("Buddy", "Golden"),
+    Animal("Generic")
+]
+
+for animal in animals {
+    print(animal.speak())
+}
+
+
+abstract class Shape(mut x: int, mut y: int) {
+    // Abstract methods
+    abstract func area() -> float
+    abstract func perimeter() -> float
+
+    // Regular method
+    func move(dx: int, dy: int) {
+        this.x += dx
+        this.y += dy
+    }
+
+    func getPosition() -> (int, int) {
+        (this.x, this.y)
+    }
+}
+
+class Circle(x:int, y:int, radius: float): Shape(x,y) {
+    override func area() -> float {
+        this.getPI() * this.radius * this.radius
+    }
+
+    override func perimeter() -> float {
+        2 * this.getPI() * this.radius
+    }
+
+    private func getPI() -> float {
+        3.14159
+    }
+}
+
+class Rectangle(x: int, y: int, width: float, height: float): Shape(x,y) {
+    override func area() -> float {
+        this.width * this.height
+    }
+
+    override func perimeter() -> float {
+        2 * (this.width + this.height)
+    }
+}
+
+class Habitat(mut resident: Animal?, labels: string[]) {
+    protected func label() -> string {this.labels[0]}
+    func describe() -> string {this.label()}
+}
+
+class Nursery(resident: Animal?, labels: string[], mut sibling: Animal?): Habitat(resident,labels) {
+    constructor(text: string) {
+        super(Dog(text,"green"), ["parent"])
+        this.sibling = Dog("sibling","blue")
+    }
+    override func describe() -> string {super.describe() + "/" + this.label()}
+}
+
+func retained() -> Habitat {Nursery("young")}
+
+func main() {
+    const home = retained()
+    for i in 0..1200 { const garbage = Dog(toString(i), "temporary") }
+    home.resident = Dog("later","blue")
+    for i in 0..600 { const garbage = Dog(toString(i),"temporary") }
+    print(home.describe())
+    print(home.resident?.speak() ?? "missing")
+    print((home as Nursery).sibling?.name ?? "missing")
+    print(home is Nursery)
+    print(home is Shape)
+    const shape: Shape = Rectangle(5,6,4.0,3.0)
+    shape.move(3,1)
+    print(shape.getPosition().0)
+    print(shape.area())
+    print(shape.perimeter())
+}

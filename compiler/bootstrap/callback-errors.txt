@@ -1,0 +1,13 @@
+duplicate decorator	duplicate decorator	@X @X class A{} func main(){}
+class decorator requires a class or interface	class decorator requires a class or interface	@X func main(){}
+class decorator requires a class or interface	class decorator requires a class or interface	@X const x=1;func main(){}
+hasDecorator requires an object and a decorator name	hasDecorator requires an object and a decorator name	class A{} func main(){print(hasDecorator(A()))}
+hasDecorator requires a class instance	hasDecorator requires a class instance	class A{} func main(){print(hasDecorator(1,"X"))}
+expected string, found int	expected string, found int	class A{} func main(){print(hasDecorator(A(),2))}
+function expects 1 arguments, found 2	wrong argument count for function value or no matching parameter list	func twice(x:int)->int{x*2}func main(){let f=twice;print(f(1,2))}
+expected func(string) -> int, found func(int) -> int	expected F(string,:int), found F(int,:int)	func twice(x:int)->int{x*2}func main(){let f:func(string)->int=twice;print(f("a"))}
+expected func(int) -> bool, found func(int) -> int	filter callback must return bool	func twice(x:int)->int{x*2}func main(){print([1].filter(twice))}
+expected a function, found int	pipeline requires a function	func main(){print(1 |> 4)}
+expected int, found string	expected int, found string	func sum(x:int)->int{x}func main(){let f=sum;print(f("a"))}
+field 'f' read before initialization	cannot use this before initialization finishes	class Box(v:int){func f()->int{this.v}constructor(){this.v=run(this.f)}} func run(f:func()->int)->int{f()} func main(){}
+static access	static access '::twice' requires a type receiver	class A{static func twice(n:int)->int{2*n}} func main(){let a=A();a::twice(1)}
