@@ -41,24 +41,10 @@ for %%S in (flock width classes) do (
     if errorlevel 1 goto done
     endlocal
 )
-for /f "usebackq delims=" %%L in ("class-errors.txt") do (
-    set "source=%%L"
-    setlocal EnableDelayedExpansion
-    >"!work!\class-error.navi" echo(!source!
-    endlocal
-    "%compiler%" check "%work%\class-error.navi" > nul 2>&1
-    if errorlevel 2 goto done
-    if not errorlevel 1 goto accepted
-    "%work%\stage3.exe" < "%work%\class-error.navi" > nul 2>&1
-    if errorlevel 2 goto done
-    if not errorlevel 1 goto accepted
-)
-cmd /c exit 0
-echo Three Windows bootstrap stages produced identical C and EXE bytes. All three samples matched the seed byte for byte. Invalid class programs were rejected.
-goto done
-:accepted
-echo Accepted invalid class program 1>&2
-cmd /c exit 1
+if not defined NAVIARY_PYTHON set "NAVIARY_PYTHON=python"
+"%NAVIARY_PYTHON%" "%sources%check_class_errors.py" "%compiler%" "%work%\stage3.exe" "%work%"
+if errorlevel 1 goto done
+echo Three Windows bootstrap stages produced identical C and EXE bytes. All three samples matched the seed byte for byte.
 :done
 set "result=%errorlevel%"
 popd

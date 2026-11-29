@@ -252,16 +252,18 @@ fn linked_runtime_preserves_gc_and_standard_library_invariants() {
         invalid.stderr,
         b"Naviary runtime error: reference assigned to a scalar field\n"
     );
-    let output = Command::new(binary)
-        .env("NAVIARY_GC_THRESHOLD", "16K")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"runtime checks passed\n");
+    for threshold in ["1", "16K", "1M"] {
+        let output = Command::new(&binary)
+            .env("NAVIARY_GC_THRESHOLD", threshold)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "GC threshold {threshold}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"runtime checks passed\n", "{threshold}");
+    }
 }
 
 #[test]

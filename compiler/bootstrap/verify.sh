@@ -44,18 +44,7 @@ for sample in flock width classes; do
     cmp "$work/expected" "$work/actual"
 done
 
-while IFS= read -r source; do
-    printf '%s\n' "$source" > "$work/class-error.navi"
-    if "$seed_compiler" check "$work/class-error.navi" >/dev/null 2>&1; then
-        echo "seed accepted invalid program $source" >&2
-        exit 1
-    fi
-    if "$work/stage3" < "$work/class-error.navi" >/dev/null 2> "$work/error"; then
-        echo "bootstrap accepted invalid program $source" >&2
-        exit 1
-    fi
-    grep -Fq 'Naviary panic:' "$work/error"
-done < "$base/class-errors.txt"
+"${NAVIARY_PYTHON:-python3}" "$base/check_class_errors.py" "$seed_compiler" "$work/stage3" "$work"
 
 for test in type name arity totality mutation range upper lower small_upper small_lower short_upper short_lower wide_upper wide_lower; do
     case "$test" in
