@@ -1608,7 +1608,7 @@ impl<'a> Checker<'a> {
                 {
                     return None;
                 }
-                Some(field.ty.substitute(&self.vars_for(ty, &field.owner)))
+                Some(field.ty.substitute(&self.vars_for(ty, n)))
             }
             _ => None,
         }
@@ -3054,6 +3054,15 @@ impl<'a> Checker<'a> {
                 "panic" => {
                     inputs.push(string.clone());
                     Type::named("$never")
+                }
+                "std.bootstrap.input" => string.clone(),
+                "std.bootstrap.character" => {
+                    inputs.push(string.clone());
+                    int.clone()
+                }
+                "std.bootstrap.resolvePath" => {
+                    inputs.extend([string.clone(), string.clone(), int.clone()]);
+                    string.clone()
                 }
                 "std.io.readFile" => {
                     inputs.push(string.clone());

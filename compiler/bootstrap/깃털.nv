@@ -1,0 +1,6 @@
+export class 깃털(빛깔:string) {}
+export func 이름표(새:깃털)->string {새.빛깔}
+export enum 깃상태 { 빈둥지, 부화(string,int) }
+export class 보관함<원소>(안:원소) {func 꺼내()->원소 {this.안}}
+export func 변환<입력,출력>(값:입력,작업:func(입력)->출력)->출력 {작업(값)}
+export enum 관측<자료> { 미관측, 기록(자료), 쌍(관측<자료>,관측<자료>) }

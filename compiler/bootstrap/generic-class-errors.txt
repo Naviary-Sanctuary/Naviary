@@ -1,0 +1,23 @@
+function main: expected invalid.Box<int>, found invalid.Box<string>	expected c0<int>, found c0<string>	class Box<T>(mut value:T){func get()->T{this.value}func set(next:T){this.value=next}func echo<U>(u:U)->U{u}}func main(){const b:Box<int>=Box<string>("x");print(b.get())}
+function main: immutable field 'v'	assignment requires a mutable variable or array index	class B<T>(v:T){}func main(){let b=B(4);b.v=7}
+function main: expected int, found string	expected int, found string	class Box<T>(mut value:T){func get()->T{this.value}func set(next:T){this.value=next}func echo<U>(u:U)->U{u}}func main(){Box<int>("w")}
+function main: invalid.Box requires 1 type arguments, got 0	missing type arguments for class	class Box<T>(mut value:T){func get()->T{this.value}func set(next:T){this.value=next}func echo<U>(u:U)->U{u}}func main(){const x:Box=Box(3)}
+function main: cannot infer type parameter 'T'	cannot infer type argument T	class A<T>{}func main(){A()}
+function main: expected 1 type arguments, found 2	wrong number of type arguments for Box	class Box<T>(mut value:T){func get()->T{this.value}func set(next:T){this.value=next}func echo<U>(u:U)->U{u}}func main(){Box<int,bool>(3)}
+expected expression, found "::"	expected call after type arguments	class A<T>(v:T){static func make(n:T)->A<T>{A<T>(n)}}func main(){print(A<int>::make(4).v)}
+class invalid.A: method 'get' does not match invalid.I signature	incompatible override get	interface I<T>{func get()->T}class A:I<int>{func get()->string{"w"}}func main(){}
+class invalid.C: conflicting specializations of base 'invalid.I'	conflicting specializations of base c0	interface I<T>{}interface A:I<int>{}interface B:I<string>{}class C:A,B{}func main(){}
+class invalid.B: expected T, found nil	expected $p3$, found nil	class B<T>(v:T){constructor(tag:string){this.v=nil}}func main(){}
+function main: int does not satisfy constraint invalid.I on T	type argument does not satisfy its constraint	interface I{}class Box<T:I>(x:T){}func main(){print(Box<int>(3).x)}
+class invalid.B: expected a class or interface constraint	expected a class or interface constraint	class B<T:int>(v:T){}func main(){}
+class invalid.A: inheritance cycle	inheritance cycle	class A<T>:B<T>{}class B<T>:A<T>{}func main(){}
+class invalid.B: field 'v' conflicts with inherited field	field conflicts with inherited field v	class A<T>(v:T){}class B:A<int>(3){v:string}func main(){}
+class invalid.B: method 'pick' does not match invalid.A signature	incompatible generic method constraints	interface Bird{}class A{func pick<T:Bird>(x:T)->T{x}}class B:A{override func pick<U>(x:U)->U{x}}func main(){}
+class invalid.V: method 'pick' does not match invalid.S signature	incompatible generic method constraints	interface A{}interface B{}abstract class S{abstract func pick<T:A>(x:T)->T}class V:S{override func pick<U:B>(x:U)->U{x}}func main(){}
+class invalid.B: method 'pick' does not match invalid.A signature	incompatible generic method signature	class A{func pick<T>(x:T)->T{x}}class B:A{override func pick<T,U>(x:T)->T{x}}func main(){}
+function main: expected invalid.Box<invalid.Animal>, found invalid.Box<invalid.Dog>	expected c2<c0>, found c2<c1>	class Animal{}class Dog:Animal{}class Box<T>(v:T){}func main(){const d:Box<Animal>=Box<Dog>(Dog());print(d.v)}
+function main: invalid.Box<int> does not satisfy constraint invalid.Boxed<U> on T	type argument does not satisfy its constraint	interface Boxed<T>{func get()->T}class Box<T>(v:T):Boxed<T>{func get()->T{this.v}}func pick<T:Boxed<U>,U>(b:T,x:U)->U{b.get()}func main(){print(pick<Box<int>,string>(Box(3),"y"))}
+function main: invalid.Box<string> does not satisfy constraint invalid.Boxed<U> on T	type argument does not satisfy its constraint	interface Boxed<T>{func get()->T}class Box<T>(v:T):Boxed<T>{func get()->T{this.v}}class Cage<T:Boxed<U>,U>(b:T,x:U){}func main(){Cage<Box<string>,int>(Box("x"),9)}
+expected expression, found "::"	expected call after type arguments	class A<T>{static func f<U>(v:U)->U{v}}func main(){print(A<int>::f<string>("bird"))}
+class invalid.B: method 'f' does not match invalid.A signature	incompatible generic method constraints	interface I{func i()->int}interface J{func j()->int}class X:I,J{func i()->int{1}func j()->int{2}}class A{func f<T:I&J>(v:T)->int{v.i()+v.j()}}class B:A{override func f<U:J+I>(v:U)->int{v.j()+v.i()}}func main(){const a:A=B();print(a.f(X()))}
+method invalid.B.f: duplicate or reserved type parameter 'T'	duplicate type parameter T	class B<T>(v:T){func f<T>(x:T)->T{x}}func main(){print(B(4).f("x"))}

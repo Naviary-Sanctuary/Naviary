@@ -1,17 +1,21 @@
 import std.io.readFile;
-extern func getchar() -> i32
+import std.bootstrap.{input,character as scalarInfo};
 
 export const glyphs: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\{|\}~"
 export const tokens: string[] = []
 
 export const tokenLines: int[] = []
+export const modulePaths:Map<string,string>=Map()
+export const identifierChars:Set<string>=Set()
+export const cNames:Map<string,string>=Map()
+export const uppercase:Set<string>=Set()
 export const adjacentBraces: Set<int> = Set<int>()
 
 export func lex(path: string) {
     let source = ""
     if path != "" {
-        source = match readFile(path) {Ok(text) => text, Err(reason) => panic(path + ": " + reason)}
-    }
+        source=match readFile(modulePaths[path] ?? path) {Ok(text)=>text,Err(reason)=>panic(path+": "+reason)}
+    } else {source=input()}
     const operators = " .. ... ..= -> => == != <= >= && || |> :: := ?? ?. ** << >> >>> += -= *= /= %= **= &= |= ^= <<= >>= >>>= "
     const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
     let i = 0
@@ -24,9 +28,7 @@ export func lex(path: string) {
     let character = -1
     let name = false
     let number = ""
-    let remaining = 0
-    let low = 128
-    let high = 191
+    let international=false
     let line = 1
     let tokenLine = 1
     let depth = 0
@@ -36,55 +38,25 @@ export func lex(path: string) {
         while tokenLines.length() < tokens.length() {tokenLines.append(tokenLine)}
         tokenLine = line
         let ch = ""
-        if path == "" {
-            const c = getchar()
-            const firstByte=remaining==0
-            if remaining > 0 {
-                if c < low || c > high {panic("invalid UTF-8 source")}
-                remaining = remaining - 1
-                low = 128
-                high = 191
-            } else if c >= 128 {
-                if c < 194 || c > 244 {panic("invalid UTF-8 source")}
-                if c < 224 {remaining = 1}
-                else if c < 240 {remaining = 2}
-                else {remaining = 3}
-                if c == 224 {low = 160}
-                if c == 237 {high = 159}
-                if c == 240 {low = 144}
-                if c == 244 {high = 143}
-            }
-            if c >= 127 || c >= 0 && c < 32 && c != 9 && c != 10 && c != 13 {
-                if (quoted || character>=0) && !escaped {
-                    if character>=0 && firstByte {
-                        if character!=0 {panic("expected one character")}
-                        character=1
-                    }
-                    // Fixed-width C octal escapes preserve the UTF-8 bytes before any following digits.
-                    word = word + "\\" + toString(c / 64) + toString(c / 8 % 8) + toString(c % 8)
-                } else if !comment && !blockComment {panic("invalid non-ASCII token")}
-                blockStar=false
-                continue
-            }
-            if c >= 32 && c < 127 {ch = glyphs.at(c as int - 32)}
-            else if c == 9 {ch = "\t"}
-            else if c == 10 {ch = "\n"}
-            else if c == 13 {ch = "\r"}
-        } else if i < source.length() {
-            ch = source.at(i)
-            i = i + 1
-            if !glyphs.contains(ch) && ch != "\t" && ch != "\n" && ch != "\r" {
+        let info=0
+        if i<source.length() {
+            ch=source.at(i);i+=1
+            if !glyphs.contains(ch) && ch!="\t" && ch!="\n" && ch!="\r" {
                 if (quoted || character>=0) && !escaped {
                     if character>=0 {
                         if character!=0 {panic("expected one character")}
                         character=1
                     }
-                    if ch == "\0" {word = word + "\\000"}
-                    else {word = word + ch}
+                    const scalar=scalarInfo(ch)/8
+                    if scalar<32 || scalar==127 {word+="\\"+toString(scalar/64)+toString(scalar/8%8)+toString(scalar%8)}
+                    else {word+=ch}
+                    continue
                 }
-                else if !comment && !blockComment {panic("invalid non-ASCII token")}
-                blockStar=false
-                continue
+                if comment || blockComment {blockStar=false;continue}
+                info=scalarInfo(ch)
+                if (info & 1)!=0 {identifierChars.add(ch)}
+                if (info & 4)!=0 {uppercase.add(ch)}
+                if (info & 3)==0 {panic("invalid non-ASCII token")}
             }
         }
         if ch == "\n" {
@@ -204,15 +176,22 @@ export func lex(path: string) {
                     word = word + ch
                     continue
                 }
-            } else if ch != "" && name && letters.contains(ch) {word = word + ch; continue}
+            } else if ch!="" && name && (letters.contains(ch) || (info & 3)!=0) {
+                if info!=0 {international=true}
+                word+=ch;continue
+            }
             if word=="/" && ch=="*" {word="";blockComment=true;blockStar=false;continue}
             if word == "/" && ch == "/" {word = ""; comment = true; continue}
             if !name && ch != "" && operators.contains(" " + word + ch + " ") {
                 word = word + ch
                 continue
             }
+            if name && !cNames.contains(word) && (international || word.length()>=5 && word.at(0)=="_" && word.at(1)=="n" && word.at(2)=="v" && word.at(3)=="u" && word.at(4)=="_") {
+                cNames[word]="_nvu_"+toString(cNames.length())
+            }
+            international=false
             tokens.append(word)
-            if ch == "\{" && name && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(word.at(0)) {adjacentBraces.add(tokens.length())}
+            if ch == "\{" && name && ("ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(word.at(0)) || uppercase.contains(word.at(0))) {adjacentBraces.add(tokens.length())}
             word = ""
             number = ""
         }
@@ -232,7 +211,9 @@ export func lex(path: string) {
         if ch != " " && ch != "\t" && ch != "\r" && ch != "\n" {
             word = ch
             if ch=="'" {word="\"";character=0;name=false;continue}
-            name = letters.contains(ch)
+            if info!=0 && (info & 1)==0 {panic("expected identifier start")}
+            name = letters.contains(ch) || (info & 1)!=0
+            if info!=0 {international=true}
             if "0123456789".contains(ch) {number = "whole"}
             quoted = ch == "\""
             if quoted {

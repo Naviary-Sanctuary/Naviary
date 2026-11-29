@@ -275,12 +275,9 @@ impl Frame<'_> {
             "static const NaMethod specialized_entry{id}=specialized{id};"
         )
         .unwrap();
+        let args = self.args(&env);
         self.store(
-            format!(
-                "na_closure(&specialized_entry{id},{},{})",
-                Self::args(&env),
-                env.len()
-            ),
+            format!("na_closure(&specialized_entry{id},{args},{})", env.len()),
             true,
         )
     }

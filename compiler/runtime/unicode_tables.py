@@ -1,4 +1,4 @@
-"""Generate unicode_tables.h from the two files in a Unicode 17.0.0 UCD directory."""
+"""Generate unicode_tables.h from the property files in a Unicode 17.0.0 UCD directory."""
 import hashlib
 from pathlib import Path
 import sys
@@ -7,6 +7,7 @@ directory = Path(sys.argv[1])
 inputs = {}
 for filename, digest in {
     "UnicodeData.txt": "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c",
+    "DerivedCoreProperties.txt": "24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08",
     "PropList.txt": "130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd",
 }.items():
     data = (directory / filename).read_bytes()
@@ -54,5 +55,39 @@ for block in blocks:
     print("    {")
     for i in range(0, len(block), 16):
         print("        " + ", ".join(map(str, block[i:i + 16])) + ",")
+    print("    },")
+print("};")
+
+# Rust char::is_alphabetic and char::is_uppercase use the derived properties;
+# char::is_numeric uses the three Number categories from UnicodeData.
+kinds = bytearray(0x110000)
+for line in inputs["DerivedCoreProperties.txt"]:
+    fields = line.partition("#")[0].strip().split(";")
+    if len(fields) != 2 or fields[1].strip() not in ("Alphabetic", "Uppercase"):
+        continue
+    bounds = fields[0].strip().split("..")
+    flag = 1 if fields[1].strip() == "Alphabetic" else 4
+    for scalar in range(int(bounds[0], 16), int(bounds[-1], 16) + 1):
+        kinds[scalar] |= flag
+for line in inputs["UnicodeData.txt"]:
+    row = line.split(";")
+    if row[2] in ("Nd", "Nl", "No"):
+        kinds[int(row[0], 16)] |= 2
+pages = []
+blocks = {bytes(256): 0}
+for start in range(0, len(kinds), 256):
+    page = bytes(kinds[start:start + 256])
+    pages.append(blocks.setdefault(page, len(blocks)))
+assert len(blocks) < 256
+print("\n/* Unicode 17.0.0 Alphabetic, Numeric and Uppercase properties. */")
+print("static const uint8_t identifier_pages[0x1100] = {")
+for index, page in enumerate(pages):
+    if page:
+        print(f"    [0x{index:X}]={page},")
+print("};\nstatic const uint8_t identifier_blocks[][256] = {")
+for block, index in blocks.items():
+    print(f"    [{index}]={{")
+    for offset in range(0, 256, 32):
+        print("        " + ",".join(map(str, block[offset:offset + 32])) + ",")
     print("    },")
 print("};")

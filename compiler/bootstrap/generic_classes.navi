@@ -1,0 +1,67 @@
+interface Readable<T> {func read()->T}
+interface Labelled {func label()->string}
+interface Counted {func count()->int}
+class Chick(name:string):Labelled,Counted {
+    func label()->string {this.name}
+    func count()->int {this.name.length()}
+}
+class Box<T>(mut value:T):Readable<T> {
+    func read()->T {this.value}
+    func choose<U>(item:U)->U {item}
+    func matches<U>(item:U)->bool {item is T}
+}
+class Family<T>(resident:T):Box<T[]>([resident]) {}
+class Container<T>(mut items:T[]) {
+    func add(v:T){this.items.append(v)}
+    func get(i:int)->T?{this.items.get(i)}
+}
+class Cage<T:Labelled+Counted>(bird:T) {
+    func name()->string {this.bird.label()}
+}
+class Nest<T:Labelled&Counted>(bird:T) {
+    func size()->int {this.bird.count()}
+}
+class Pair<A,B>(first:A,second:B) {}
+class Guarded<T:Readable<U>,U>(item:T,sample:U) {}
+func readWith<T:Readable<U>,U>(item:T,witness:U)->U {item.read()}
+func recordWith<T>(value:T)->{id:int,value:T} {{id:1,value:value}}
+func main() {
+    const young=Chick("green")
+    const family=Family(young)
+    const erased:Readable<Chick[]>=family
+    for i in 0..600 {const d=Chick(toString(i))}
+    print(erased.read()[0].name)
+    print(erased is Family<Chick>)
+    print(erased is Box<Chick[]>)
+    print(erased is Box<int>)
+    print((erased as Family<Chick>).resident.name)
+    print(erased is {value:Chick[]})
+    print(erased is {value:string[]})
+    const projected=erased as {value:Chick[]}
+    print(projected.value[0].name)
+    print(match family {{value:[first]}=>first.name,_=>"none"})
+    const view:Readable<Chick[]>=family
+    print(view is {resident:Chick})
+    print(view is {resident:int})
+    print((view as {resident:Chick}).resident.name)
+    const parent:Box<Chick[]>=family
+    const accepts:func(Chick[])->bool=parent.matches
+    print(accepts([young]))
+    print(parent.choose<string>("nest"))
+    print(Cage(young).name())
+    print(Nest(young).size())
+    const c=Container<int>()
+    c.add(4)
+    print(c.get(0)??0)
+    print(c.get(3)??8)
+    const pair=Pair(3,"macaw")
+    print(pair.first)
+    print(pair.second)
+    print(Guarded(Box("seed"),"type").item.read())
+    print(readWith(Box(6),0))
+    const text:{id:int}=recordWith("green")
+    const number:{id:int}=recordWith(9)
+    print(text is {id:int,value:string})
+    print(number is {id:int,value:string})
+    print((text as {id:int,value:string}).value)
+}

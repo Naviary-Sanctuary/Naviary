@@ -73,6 +73,14 @@ impl Native {
             program: "#define _POSIX_C_SOURCE 200809L\n#include \"naviary.h\"\n#include <stdlib.h>\n#include <stdio.h>\n#include <string.h>\n#ifdef _WIN32\n#include <io.h>\n#include <fcntl.h>\n#endif\n".into(),
             metadata: "#include \"naviary.h\"\n".into(),
         };
+        // Some i686 ABIs return boxed values via a hidden pointer. In a large
+        // frame, inlining every general numeric conversion spills many live
+        // values. Keep small frames and other targets on the regular path.
+        native.program.push_str(
+            "#if defined(__i386__) && defined(__clang__)\n\
+             #define NA_FRAME_INTEGER(v,w) do { if (na_limit_numeric_inlining) { if ((v).tag==NA_INT) (v).as.i=(int##w##_t)(v).as.i; else { [[clang::noinline]] (v)=na_number_cast((v),(w)); } } else { (v)=na_number_cast((v),(w)); } } while(0)\n\
+             #else\n#define NA_FRAME_INTEGER(v,w) ((v)=na_number_cast((v),(w)))\n#endif\n",
+        );
         // NIR has resolved the class slot for these internal operations.
         native.program.push_str(
             "NaValue na_typed_field(NaValue self, size_t index);\n\
@@ -382,6 +390,10 @@ struct Frame<'a> {
     root_count: usize,
     max_roots: usize,
     scalar_count: usize,
+    max_arguments: usize,
+    argument_words: usize,
+    narrow_sites: usize,
+    loop_operands: usize,
     label: usize,
     // The source loop whose body contains this statement (label and root boundary).
     loop_scope: Option<(usize, usize)>,
@@ -400,6 +412,10 @@ impl<'a> Frame<'a> {
             root_count: 0,
             max_roots: 0,
             scalar_count: 0,
+            max_arguments: 0,
+            argument_words: 0,
+            narrow_sites: 0,
+            loop_operands: 0,
             label: 0,
             loop_scope: None,
             locals: HashMap::new(),
@@ -483,7 +499,61 @@ impl<'a> Frame<'a> {
         } else {
             String::new()
         };
-        writeln!(native.program,"extern const uint64_t map_{name}[];\nstatic NaValue {name}(NaValue self,const NaValue *args) {{ NaValue roots[{}]={{0}}, scalars[{}]; NaValue status=na_nil(); NaLocalFrame frame; const size_t root_count={n}; if (root_count) na_enter_local(&frame,roots,root_count,map_{name}); {deferred}\n{}\nreturning: {cleanup} if(root_count) na_leave(&frame.frame); return status;\n}}",n.max(1),scalars.max(1),self.code).unwrap();
+        // Keep recursive calls within small native thread stacks, including Windows PE32.
+        // Count static expression sites, never the number of loop iterations.
+        // A large unrelated local frame alone does not force call arguments to escape.
+        let large = n + scalars + self.argument_words + self.narrow_sites > 256;
+        let reuse_arguments = large && self.argument_words > 32 && self.max_arguments > 0;
+        let count = n
+            + scalars
+            + if reuse_arguments {
+                self.max_arguments
+            } else {
+                0
+            };
+        let (mut storage, release) = if count > 256 {
+            (
+                format!(
+                    "NaValue *const roots=calloc({count},sizeof(NaValue));\n\
+                     if(!roots){{fputs(\"Naviary runtime error: out of memory\\n\",stderr);exit(1);}}\n\
+                     NaValue *const scalars=roots+{n};"
+                ),
+                "free(roots);",
+            )
+        } else {
+            (
+                format!(
+                    "NaValue roots[{}]={{0}}, scalars[{}];",
+                    n.max(1),
+                    scalars.max(1)
+                ),
+                "",
+            )
+        };
+        // Only the preprocessor-selected form enters the function body. Local
+        // compound literals let LLVM promote small callers. Large callers copy
+        // into their own reusable operand vector before synchronous dispatch.
+        let arguments = if reuse_arguments {
+            if count > 256 {
+                write!(storage, " NaValue *const operands=scalars+{scalars};").unwrap();
+            } else {
+                write!(storage, " NaValue operands[{}];", self.max_arguments).unwrap();
+            }
+            "#define NA_FRAME_ARGS(n,...) (memcpy(operands,(const NaValue[]){__VA_ARGS__},(n)*sizeof(*operands)),operands)"
+        } else {
+            "#define NA_FRAME_ARGS(n,...) ((NaValue[]){__VA_ARGS__})"
+        };
+        writeln!(
+            native.program,
+            "{arguments}\nextern const uint64_t map_{name}[];\n\
+             static NaValue {name}(NaValue self,const NaValue *args) {{ enum {{ na_limit_numeric_inlining={wide} }}; {storage}\n\
+             NaValue status=na_nil(); NaLocalFrame frame; const size_t root_count={n};\n\
+             if(root_count) na_enter_local(&frame,roots,root_count,map_{name}); {deferred}\n\
+             {}\nreturning: {cleanup} if(root_count) na_leave(&frame.frame); {release} return status;\n}}\n#undef NA_FRAME_ARGS",
+            self.code,
+            wide = usize::from(large && self.narrow_sites > 32)
+        )
+        .unwrap();
     }
 
     fn function(&mut self, f: &Function, owner: Option<&Class>) {
@@ -563,7 +633,8 @@ impl<'a> Frame<'a> {
                 for t in base_args {
                     values.push(self.store(self.syms.type_token(t, &self.type_vars), false));
                 }
-                writeln!(self.code, "init{id}({obj},{});", Self::args(&values)).unwrap();
+                let args = self.args(&values);
+                writeln!(self.code, "init{id}({obj},{args});").unwrap();
             }
         });
         let fields = &self.syms.ir.classes[&c.name].fields;
@@ -622,18 +693,24 @@ impl<'a> Frame<'a> {
         self.exit(obj);
     }
 
-    fn args(slots: &[Slot]) -> String {
+    fn args(&mut self, slots: &[Slot]) -> String {
         if slots.is_empty() {
             return "NULL".into();
         }
-        format!(
-            "(NaValue[]){{{}}}",
-            slots
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        )
+        self.argument_words += slots.len();
+        let slots_text = slots
+            .iter()
+            .map(Slot::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        // Spend at most 32 transient operands per function on hot loops so a
+        // few short calls still promote to registers even in a large caller.
+        if self.loop_scope.is_some() && slots.len() <= 32 - self.loop_operands {
+            self.loop_operands += slots.len();
+            return format!("((NaValue[]){{{slots_text}}})");
+        }
+        self.max_arguments = self.max_arguments.max(slots.len());
+        format!("NA_FRAME_ARGS({},{slots_text})", slots.len())
     }
 
     fn block(&mut self, block: &[Stmt], return_value: bool) -> Option<Slot> {
@@ -655,9 +732,9 @@ impl<'a> Frame<'a> {
                     self.cells.remove(&binding.name);
                     let slot = if self.syms.ir.boxed.contains(&(binding as *const _ as usize)) {
                         self.cells.insert(binding.name.clone());
-                        let value =
-                            initial.map_or_else(|| "na_nil()".to_string(), |v| v.to_string());
-                        self.store(format!("na_array((NaValue[]){{{value}}},1)"), true)
+                        let value = initial.unwrap_or_else(|| self.store("na_nil()".into(), false));
+                        let args = self.args(&[value]);
+                        self.store(format!("na_array({args},1)"), true)
                     } else {
                         let root = binding
                             .ty
@@ -849,12 +926,22 @@ impl<'a> Frame<'a> {
         if let Some(number) = number
             && number != Numeric::Signed(64)
         {
-            writeln!(
-                self.code,
-                "{slot}=na_number_cast({slot},{});",
-                number.native_width()
-            )
-            .unwrap();
+            self.narrow_sites += usize::from(matches!(number, Numeric::Signed(_)));
+            if let Numeric::Signed(bits) = number
+                && !(self.loop_scope.is_some() && self.loop_operands < 32)
+            {
+                writeln!(self.code, "NA_FRAME_INTEGER({slot},{bits});").unwrap();
+            } else {
+                if matches!(number, Numeric::Signed(_)) && self.loop_scope.is_some() {
+                    self.loop_operands += 1;
+                }
+                writeln!(
+                    self.code,
+                    "{slot}=na_number_cast({slot},{});",
+                    number.native_width()
+                )
+                .unwrap();
+            }
         }
         slot
     }
@@ -930,7 +1017,7 @@ impl<'a> Frame<'a> {
                 .unwrap();
                 format!(
                     "na_closure(&lambda_entry{id},{},{})",
-                    Self::args(&env),
+                    self.args(&env),
                     env.len()
                 )
             }
@@ -961,7 +1048,7 @@ impl<'a> Frame<'a> {
                     format!(
                         "fn{}(na_nil(),{})",
                         self.syms.functions[name.as_str()],
-                        Self::args(&args)
+                        self.args(&args)
                     )
                 }
                 None if self
@@ -1008,7 +1095,7 @@ impl<'a> Frame<'a> {
             }
             ExprKind::Array(items) => {
                 let vs = items.iter().map(|item| self.expr(item)).collect::<Vec<_>>();
-                format!("na_array({},{})", Self::args(&vs), vs.len())
+                format!("na_array({},{})", self.args(&vs), vs.len())
             }
             ExprKind::Unpack(value, _) => return self.expr(value),
             ExprKind::Record(Some(Type::Named(n, ts)), fields) => {
@@ -1026,7 +1113,7 @@ impl<'a> Frame<'a> {
                     ordered.push(self.store(self.syms.type_token(t, &self.type_vars), false));
                 }
                 self.code.push_str("na_safepoint();\n");
-                format!("init{id}(na_nil(),{})", Self::args(&ordered))
+                format!("init{id}(na_nil(),{})", self.args(&ordered))
             }
             ExprKind::Record(_, fields) => {
                 let constructor = if self.syms.ir.runtime_shapes {
@@ -1059,7 +1146,7 @@ impl<'a> Frame<'a> {
                     .iter()
                     .map(|(_, item)| self.expr(item))
                     .collect::<Vec<_>>();
-                format!("na_array({},{})", Self::args(&vs), vs.len())
+                format!("na_array({},{})", self.args(&vs), vs.len())
             }
             ExprKind::TypeOp(input, target, test) => {
                 let v = self.expr(input);
@@ -1406,10 +1493,8 @@ impl<'a> Frame<'a> {
                     if let Some(at) = packed {
                         let tail: Vec<_> =
                             call.order[at + 1..].iter().map(|&i| values[i]).collect();
-                        let array = self.store(
-                            format!("na_array({},{})", Self::args(&tail), tail.len()),
-                            true,
-                        );
+                        let args = self.args(&tail);
+                        let array = self.store(format!("na_array({args},{})", tail.len()), true);
                         ordered.push(array);
                     }
                     ordered
@@ -1445,7 +1530,7 @@ impl<'a> Frame<'a> {
                     .unwrap();
                     format!(
                         "na_spawn(na_closure(&task_entry{id},{},{}))",
-                        Self::args(&captured),
+                        self.args(&captured),
                         captured.len()
                     )
                 } else {
@@ -1467,10 +1552,8 @@ impl<'a> Frame<'a> {
                         Target::Method(n) => {
                             let base = self.expr(base);
                             let slot = self.syms.methods[n.as_str()];
-                            self.store(
-                                format!("na_closure(&bound_entry{slot},(NaValue[]){{{base}}},1)"),
-                                true,
-                            )
+                            let args = self.args(&[base]);
+                            self.store(format!("na_closure(&bound_entry{slot},{args},1)"), true)
                         }
                         Target::DirectMethod(owner, m) => {
                             let class = self.syms.classes[owner.as_str()];
@@ -1617,13 +1700,17 @@ impl<'a> Frame<'a> {
     }
 
     fn dispatch(&mut self, target: &Target, receiver: Option<Slot>, ordered: Vec<Slot>) -> String {
-        let args = Self::args(&ordered);
+        let args = match target {
+            // These branches first select an intrinsic or the actual callee.
+            Target::Builtin(_) | Target::Curried(_) => String::new(),
+            _ => self.args(&ordered),
+        };
         self.code.push_str("na_safepoint();\n");
         match target {
             Target::Curried(target) => {
                 let next = self.dispatch(target, receiver, ordered[1..].to_vec());
                 let partial = self.store(next, true);
-                format!("na_invoke({partial},{})", Self::args(&ordered[..1]))
+                format!("na_invoke({partial},{})", self.args(&ordered[..1]))
             }
             Target::Closure => format!("na_invoke({},{args})", receiver.unwrap()),
             Target::Function(n) => {
@@ -1681,7 +1768,7 @@ impl<'a> Frame<'a> {
                         [value],
                     ) => format!("na_length({value})"),
                     ("Ok" | "Error", [payload]) => format!("na_result({},{payload})", n == "Ok"),
-                    _ => format!("na_builtin(\"{n}\",{},{})", Self::args(&vs), vs.len()),
+                    _ => format!("na_builtin(\"{n}\",{},{})", self.args(&vs), vs.len()),
                 }
             }
         }

@@ -9,12 +9,9 @@ set "work=%TEMP%\naviary-windows-%RANDOM%-%RANDOM%"
 if exist "%work%" exit /b 1
 mkdir "%work%" || exit /b 1
 pushd "%work%" || exit /b 1
-"%CLANG%" -std=c11 -O2 -Wall -Werror -DNAVIARY_DLL_BRIDGE -c "%sources%windows_host.c" -o bridge.o
-if errorlevel 1 goto done
-"%compiler%" lib "%sources%windows_host.nv" --link bridge.o -o birds.dll
-if errorlevel 1 goto done
-"%CLANG%" -std=c11 -O2 -Wall -Werror -I. "%sources%windows_host.c" -o windows_host.exe
-if errorlevel 1 goto done
+"%CLANG%" -std=c11 -O2 -Wall -Werror -DNAVIARY_DLL_BRIDGE -c "%sources%windows_host.c" -o bridge.o || goto done
+"%compiler%" lib "%sources%windows_host.nv" --link bridge.o -o birds.dll || goto done
+"%CLANG%" -std=c11 -O2 -Wall -Werror -I. "%sources%windows_host.c" -o windows_host.exe || goto done
 set "NAVIARY_GC_THRESHOLD=1"
 windows_host.exe
 :done

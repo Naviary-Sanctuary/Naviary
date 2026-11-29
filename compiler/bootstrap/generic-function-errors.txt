@@ -1,0 +1,23 @@
+function main: expected int, found string	expected int, found string	func id<T>(x:T)->T{x}func main(){print(id<int>("bird"))}
+function main: expected 1 type arguments, found 2	wrong number of type arguments for id	func id<T>(x:T)->T{x}func main(){print(id<int,string>(4))}
+function main: cannot infer type parameter 'T'	cannot infer type argument T	func none<T>()->T?{nil}func main(){let x=none();print(x)}
+expected expression, found ";"	expected call after type arguments	func id<T>(x:T)->T{x}func main(){const f:func(int)->int=id;print(f(8));const g=id<string>;print(g("ok"))}
+function main: expected func(int) -> string, found func(int) -> int	expected F(int,:string), found F(string,:string)	func id<T>(x:T)->T{x}func main(){const f:func(int)->string=id;print(f(8))}
+function main: generic function value requires a function type	cannot infer type argument T	func id<T>(x:T)->T{x}func main(){const f=id;print(f(8))}
+function main: expected int, found string	expected int, found string	func choose<T>(x:T,y:T)->T{x}func main(){print(choose(3,"v"))}
+function invalid.bad: duplicate or reserved type parameter 'T'	duplicate type parameter T	func bad<T,T>(x:T)->T{x}func main(){}
+function invalid.bad: unknown type 'U'	unknown type U	func bad<T>(x:U)->T{panic("x")}func main(){}
+invalid.item: unknown type 'T'	unknown type T	func same<T>(x:T)->T{x}const item:T=3;func main(){}
+function invalid.other: unknown type 'T'	unknown type T	func same<T>(x:T)->T{x}func other(x:T){}func main(){}
+function main: int does not satisfy constraint invalid.Named on T	type argument does not satisfy its constraint	interface Named{}func get<T:Named>(x:T)->T{x}func main(){print(get(4))}
+function invalid.invalid: operator '+' does not accept T and int	expected $p3$, found int	func invalid<T>(a:T)->int{a+1}func main(){}
+expected '{', found ";"	expected {, found ;	func id<T>(a:T)->T;func main(){}
+main must take no arguments and return void or int	entry main cannot have type parameters	func main<T>(){}
+function invalid.get: expected a class or interface constraint	expected a class or interface constraint	func get<T:int>(a:T)->T{a}func main(){}
+function main: cannot infer type parameter 'T'	cannot infer type argument T	func f<T>()->T?{nil}func main(){print(f())}
+function main: cannot infer type parameter 'T'	cannot infer type argument T	func f<T>(){}func main(){f<bool>();f()}
+function main: int does not satisfy constraint invalid.I on T	type argument does not satisfy its constraint	interface I{}func get<T:I>(x:T)->T{x}func main(){get<int>(3)}
+function main: int does not satisfy constraint invalid.I on T	type argument does not satisfy its constraint	interface I{}func get<T:I>(x:T)->T{x}func main(){const f:func(int)->int=get}
+function main: expected func(i8) -> i16, found func(i8) -> i8	expected F(i8,:i16), found F(i16,:i16)	func id<T>(x:T)->T{x}func main(){const f:func(i8)->i16=id}
+function main: expected i8, found int	integer literal out of range for i8	func id<T>(x:T)->T{x}func main(){const n:i8=id(150);print(n)}
+function main: expected 1 arguments, found 2	wrong argument count for id or no matching parameter list	func id<T>(x:T)->T{x}func main(){print(id(1,2))}

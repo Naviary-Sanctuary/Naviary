@@ -214,36 +214,41 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, declarations, body, expected in [*cases, *invalid, *runtime_errors]:
         source.write_text(declarations + "\nfunc main(){\n" + body + "\n}\n", encoding="utf-8")
         command = "check" if name in diagnostics else "run"
-        if options.bootstrap_report:
-            result = subprocess.run([cli], input=source.read_text(encoding="utf-8"), **run_options)
-            # The stage writes generated C to stdout, including partial output on a rejected source.
-            if command == "check" or result.returncode:
-                result.stdout = ""
-            if name in errors and result.returncode:
-                failures += 1
-                print("GAP ", name, f"rejected before execution: {result.stderr.strip()}", file=log)
-                continue
-            if command == "run" and result.returncode == 0:
-                app = Path(tmp) / ("sample.exe" if os.name == "nt" else "sample")
-                link = ["-Wl,-Bstatic,-lwinpthread,-Bdynamic"] if os.name == "nt" else []
-                native = subprocess.run([os.environ.get("CLANG") or os.environ.get("CC") or "clang",
-                                         "-std=c11", "-O2", "-Wall", "-Werror", "-I"+str(runtime),
-                                         "-x", "c", "-", "-x", "none", runtime/"libnaviary_runtime.a",
-                                         *link, "-pthread", "-lm", "-o", app], input=result.stdout, **run_options)
-                if native.returncode:
+        try:
+            if options.bootstrap_report:
+                result = subprocess.run([cli], input=source.read_text(encoding="utf-8"), **run_options)
+                # The stage writes generated C to stdout, including partial output on a rejected source.
+                if command == "check" or result.returncode:
+                    result.stdout = ""
+                if name in errors and result.returncode:
                     failures += 1
-                    print("GAP ", name, f"native build failed: {native.stderr.strip()}", file=log)
+                    print("GAP ", name, f"rejected before execution: {result.stderr.strip()}", file=log)
                     continue
-                result = subprocess.run([app], **run_options)
-        elif name in errors:
-            checked = subprocess.run([cli, "check", source], **run_options)
-            if checked.returncode:
-                failures += 1
-                detail = checked.stderr.strip().replace(str(root.resolve()) + "/", "")
-                print("GAP ", name, f"rejected before execution: {detail}", file=log)
-                continue
-        if not options.bootstrap_report:
-            result = subprocess.run([cli, command, source], **run_options)
+                if command == "run" and result.returncode == 0:
+                    app = Path(tmp) / ("sample.exe" if os.name == "nt" else "sample")
+                    link = ["-Wl,-Bstatic,-lwinpthread,-Bdynamic"] if os.name == "nt" else []
+                    native = subprocess.run([os.environ.get("CLANG") or os.environ.get("CC") or "clang",
+                                             "-std=c11", "-O2", "-Wall", "-Werror", "-I"+str(runtime),
+                                             "-x", "c", "-", "-x", "none", runtime/"libnaviary_runtime.a",
+                                             *link, "-pthread", "-lm", "-o", app], input=result.stdout, **run_options)
+                    if native.returncode:
+                        failures += 1
+                        print("GAP ", name, f"native build failed: {native.stderr.strip()}", file=log)
+                        continue
+                    result = subprocess.run([app], **run_options)
+            elif name in errors:
+                checked = subprocess.run([cli, "check", source], **run_options)
+                if checked.returncode:
+                    failures += 1
+                    detail = checked.stderr.strip().replace(str(root.resolve()) + "/", "")
+                    print("GAP ", name, f"rejected before execution: {detail}", file=log)
+                    continue
+            if not options.bootstrap_report:
+                result = subprocess.run([cli, command, source], **run_options)
+        except subprocess.TimeoutExpired as error:
+            failures += 1
+            print("GAP ", name, f"{Path(error.cmd[0]).name} timed out after {error.timeout} seconds", file=log)
+            continue
         if name in diagnostics or name in errors:
             passed = result.returncode == 1 and expected in result.stderr and not result.stdout
         else:
@@ -261,5 +266,8 @@ with tempfile.TemporaryDirectory() as tmp:
     if options.bootstrap_report:
         log.close()
         print(f"Self-hosted conformance inventory recorded {total} probes and {failures} gaps.")
-    else:
-        sys.exit(1 if failures else 0)
+        if failures:
+            for line in report.read_text(encoding="utf-8").splitlines():
+                if line.startswith("GAP "):
+                    print(line, file=sys.stderr)
+    sys.exit(1 if failures else 0)

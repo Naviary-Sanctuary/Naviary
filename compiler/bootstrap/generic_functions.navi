@@ -1,0 +1,30 @@
+interface Named {func name()->string}
+interface Counted {func count()->int}
+class Bird(label:string):Named,Counted {func name()->string{this.label};func count()->int{this.label.length()}}
+func plus<T:Named+Counted>(v:T)->int{v.count()}
+func amp<T:Named&Counted>(v:T)->string{v.name()}
+func grouped<T,U>(head:T, other:U)->(T,U) {(head,other)}
+func extract<T>(value:Result<T,string>)->T? {match value{Ok(v)=>v,Err(reason)=>nil}}
+func identity<T>(value:T)->T {value}
+func first<T>(...items:T)->T {items[0]}
+func apply<T,U>(item:T, transform:func(T)->U)->U {transform(item)}
+func kind<T>(x:int)->bool {x is T}
+func retain<T:Named>(bird:T)->T {
+    for i in 0..600 {const unused=Bird(toString(i))}
+    print(bird.name())
+    bird
+}
+func twice(x:int)->int{x*2}
+func main() {
+    const kept=retain(Bird("macaw"))
+    const id:func(Bird)->Bird=identity
+    print(id(kept).name())
+    print(plus(kept))
+    print(amp(kept))
+    print(extract(Ok(8))??0)
+    print(apply(4,twice))
+    print(first(...["flight","nest"]))
+    print(grouped(other:3,head:"wing").0)
+    print(kind<int>(5))
+    print(kind<string>(5))
+}

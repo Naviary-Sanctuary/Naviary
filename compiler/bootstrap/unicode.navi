@@ -1,0 +1,38 @@
+import 깃털 as 조류;
+import 깃털.{깃털 as 羽, 이름표 as 표시, 깃상태, 빈둥지, 부화, 보관함, 변환};
+type Étiquette={이름:string}
+func _nvu_0(값:int)->int{값+1}
+func _nvu_1(값:int)->int{값*2}
+func 雛(표시줄:string)->string {표시줄}
+@표식
+class 장식(){}
+func K()->int{1}
+func K()->int{2}
+func Å()->int{3}
+func Å()->int{4}
+type 𐐀={별칭?:string}
+func main(){
+    let 鹦鹉=羽("🦜 초록")
+    let Í=Étiquette{이름:표시(鹦鹉)}
+    let 새٢=3
+    let 새Ⅳ=4
+    let 올려=(값:int)=>값+새٢+새Ⅳ
+    print(Í.이름);print(hasDecorator(장식(),"표식"))
+    print(올려(1));print(_nvu_0(8));print(_nvu_1(7))
+    print(雛("파랑"));print(鹦鹉)
+    print(K()+K()+Å()+Å())
+    let 원본=𐐀{}
+    print(원본.별칭 ?? "비어 있음")
+    let 둥지=보관함<깃상태>(부화("青",7))
+    let 다음:Task<깃상태>=async 둥지.꺼내()
+    let 줄=match 다음.await() {빈둥지=>"빈 둥지",부화(빛깔,수)=>빛깔+toString(수)}
+    print(변환(줄,글=>글+"!"))
+    print(match Í {Étiquette{이름:값}=>값})
+    print(match "🦜" {'𐐀'..='🦜'=>"범위",_=>"밖"})
+    print(match "가" {'가'..'힣'=>"한글",_=>"밖"})
+    const 빈칸:조류.관측<int>=조류.미관측
+    const 관찰:조류.관측<int>=조류.쌍(빈칸,조류.기록(11))
+    const 판독=(항목:조류.관측<int>)=>match 항목 {조류.쌍(조류.미관측,조류.기록(수))=>수,_=>0}
+    const 기록중=async 판독(관찰)
+    print(기록중.await())
+}

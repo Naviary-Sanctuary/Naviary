@@ -478,3 +478,115 @@ fn shifts_preserve_signed_width_and_reject_invalid_counts() {
         }
     }
 }
+
+#[test]
+fn large_native_frames_keep_roots_alive_through_deferred_and_early_returns() {
+    let dir = compiler::driver::BuildDir::create(&std::env::temp_dir()).unwrap();
+    let path = dir.path().join("frames.navi");
+    let mut source = String::from(
+        "class Bird(name:string){}\nfunc rec(depth:int, last:Bird)->Result<Bird,string>{\n",
+    );
+    for i in 0..280 {
+        source.push_str(&format!("const bird{i}=Bird(toString(depth+{i}))\n"));
+    }
+    source.push_str(
+        r#"defer {if depth==0 {print(bird0.name);print(bird279.name)}}
+if depth==0 {return Ok(last)}
+let keep=rec(depth-1,bird279)?
+if depth==2 {return Err(keep.name)}
+Ok(keep)
+}
+func main(){match rec(24,Bird("start")){Ok(b)=>print(b.name),Err(msg)=>print(msg)}}
+"#,
+    );
+    fs::write(&path, source).unwrap();
+    let checked = compiler::modules::check(&path).unwrap();
+    let generated = compiler::native::Native::lower(&checked).program;
+    assert!(generated.contains("NaValue *const roots=calloc("));
+    assert!(generated.contains("NaValue roots["));
+    let result = Command::new(env!("CARGO_BIN_EXE_naviary"))
+        .arg("run")
+        .arg(path)
+        .env("NAVIARY_GC_THRESHOLD", "16K")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(result.stdout, b"0\n279\n280\n");
+}
+
+#[test]
+fn recursive_calls_reuse_argument_storage_and_keep_integer_frames_bounded() {
+    let temp = BuildDir::create(&env::temp_dir()).unwrap();
+    let path = temp.path().join("recursive.navi");
+    let mut source = String::from(
+        "class Wing(length:int) {}\nfunc sum(a:int,b:int)->int{a+b}\nfunc count(n:int)->int{\n",
+    );
+    for i in 0..80 {
+        source.push_str(&format!(
+            "const wing{i}=Wing(n+{i})\nconst value{i}=n+{i}\n"
+        ));
+    }
+    source.push_str("let previous=0\nif n>0 {previous=count(n-1)}\nreturn previous");
+    for i in 0..80 {
+        source.push_str(&format!("+wing{i}.length+value{i}"));
+    }
+    source.push_str(
+        r#"
+}
+func forward(f:func(int,int)->int,a:int,b:int)->int {f(a,b)}
+func main(){
+    let carry=3
+    const callback:func(int,int)->int=(a,b)=>{carry+=1;sum(b,a)+carry}
+    defer {print(carry)}
+    print(forward(callback,sum(1,2),forward(callback,4,5)))
+    print(count(112))
+}
+"#,
+    );
+    fs::write(&path, source).unwrap();
+    let generated =
+        compiler::native::Native::lower(&compiler::modules::check(&path).unwrap()).program;
+    let small = generated
+        .split("extern const uint64_t map_fn0[];")
+        .next()
+        .unwrap();
+    assert!(small.ends_with("#define NA_FRAME_ARGS(n,...) ((NaValue[]){__VA_ARGS__})\n"));
+    let large = generated
+        .split("extern const uint64_t map_fn1[];")
+        .next()
+        .unwrap();
+    assert!(large.ends_with("#define NA_FRAME_ARGS(n,...) (memcpy(operands,(const NaValue[]){__VA_ARGS__},(n)*sizeof(*operands)),operands)\n"));
+    assert!(generated.contains("NA_FRAME_ARGS(2,"));
+    let intrinsic_only = temp.path().join("intrinsics.navi");
+    fs::write(
+        &intrinsic_only,
+        format!(
+            "func fill(xs:int[]){{{} }}func main(){{fill([])}}",
+            "xs.append(2);".repeat(180)
+        ),
+    )
+    .unwrap();
+    let intrinsic_code =
+        compiler::native::Native::lower(&compiler::modules::check(&intrinsic_only).unwrap())
+            .program;
+    assert!(!intrinsic_code.contains("NaValue *const operands="));
+    let run = Command::new(env!("CARGO_BIN_EXE_naviary"))
+        .arg("run")
+        .arg(path)
+        .env("NAVIARY_GC_THRESHOLD", "16K")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let total: i32 = (0..=112)
+        .map(|depth| (0..80).map(|i| 2 * (depth + i)).sum::<i32>())
+        .sum();
+    assert_eq!(run.stdout, format!("21\n{total}\n5\n").as_bytes());
+}

@@ -111,6 +111,7 @@ class Wrapped<X>(a:X):Box<X[]>([a]) {
     func wrap<V>(item: V) -> I { Box<V>(item) }
 }
 class Fixed():View<int[]> {}
+class Nest<T>(resident:T):Box<T[]>([resident]) {}
 func make<T>(x:T)->I { Box<T>(x) }
 func shadow<T>(x:T)->I {Phantom<T>()}
 func deep<T>(x:T)->I { Wrapped(x) }
@@ -139,6 +140,11 @@ func main() {
    print(isInstance<View<int[]>>(a))
    print(isInstance<View<string[]>>(a))
    print(choice(1)() is Phantom<int>)
+   let nest:I=Nest(7)
+   print(nest is {v:int[]})
+   print(nest is {v:string[]})
+   print((nest as {v:int[]}).v[0])
+   print(match b {{v:[value]}=>value,_=>0})
 }
 "#,
     )
@@ -156,7 +162,7 @@ func main() {
     );
     assert_eq!(
         output.stdout,
-        b"false\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n"
+        b"false\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\n7\n2\n"
     );
 }
 

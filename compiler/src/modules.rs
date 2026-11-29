@@ -33,6 +33,7 @@ impl Symbol {
                     ][..],
                 ),
                 ("io", &["readFile", "writeFile"]),
+                ("bootstrap", &["input", "character", "resolvePath"]),
                 (
                     "strings",
                     &[

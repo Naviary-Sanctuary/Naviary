@@ -135,8 +135,11 @@ jobs:
               Write-Output "$name header $($headers.CoffHeader.Machine) $($headers.PEHeader.Magic)"
             } finally { $image.Dispose() }
             if ($name -eq 'compiler') {
-              & .\compiler\bootstrap\verify.cmd $compiler
-              & .\compiler\tests\windows_host.cmd $compiler
+              foreach ($pass in 1..3) {
+                Write-Output "PE32 bootstrap and DLL pass $pass"
+                & .\compiler\bootstrap\verify.cmd $compiler
+                & .\compiler\tests\windows_host.cmd $compiler
+              }
               $env:NAVIARY_GC_VERBOSE = '1'
               continue
             }
@@ -154,6 +157,7 @@ jobs:
           }
 
       - name: Graph mutation and forced collection
+        if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
           "$NAVIARY_PYTHON" compiler/benches/graph/compare.py --source "$NAVIARY_EXE" --mib 100 1024 --trials 3 --check-goals
 
@@ -199,6 +203,9 @@ jobs:
               pauses = (float(service["max_gc_pause_us"]), float(gc["max_pause_us"]))
               if not all(math.isfinite(pause) and 0 <= pause < 500 for pause in pauses):
                   failures.append(f"Service pass {trial} exceeded the 500 microsecond pause limit")
+              for phase in ("max_mark_start_us", "max_mark_end_us"):
+                  if not 0 <= float(gc[phase]) < 100:
+                      failures.append(f"Service pass {trial} recorded {phase}={gc[phase]} (limit 100 microseconds)")
               if lines.count("final_managed_bytes=0") != 1 or int(gc["live_bytes"]) != 0:
                   failures.append(f"Service pass {trial} retained managed memory after shutdown")
           if failures:

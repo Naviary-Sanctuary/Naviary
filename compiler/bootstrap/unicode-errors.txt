@@ -1,0 +1,18 @@
+expected identifier, found "🦜"	invalid non-ASCII token	func main(){let 🦜=3}
+expected identifier, found "²"	expected identifier start	func main(){let ²새=3}
+declaration requires an initializer, found "\u{301}"	invalid non-ASCII token	func main(){let 새́=3}
+declaration requires an initializer, found "\u{200b}"	invalid non-ASCII token	func main(){let 새​이=3}
+expected identifier, found "\u{a0}"	invalid non-ASCII token	func main(){let 새=3}
+expected identifier, found "\u{3000}"	invalid non-ASCII token	func main(){let　새=3}
+duplicate local '새'	duplicate local 새	func main(){let 새=1;let 새=2}
+invalid or duplicate lambda parameter '값'	duplicate lambda parameter 값	func main(){let f=(값,값)=>값}
+foreign symbols require an ASCII C identifier outside the runtime namespace	foreign symbols require an ASCII C identifier outside the runtime namespace	extern func 앵무_Ω(값:i32)->i32 func main(){}
+foreign symbols require an ASCII C identifier outside the runtime namespace	foreign symbols require an ASCII C identifier outside the runtime namespace	extern func na_private()->int func main(){}
+'auto' is a reserved C keyword	'auto' is a reserved C keyword	extern func auto()->int func main(){}
+function main: invalid character range	invalid character range	func main(){print(match "새"{"🦜".."𐐀"=>1,_=>0})}
+function main: invalid character range	invalid character range	func main(){print(match "새"{"한".."한"=>1,_=>0})}
+function main: invalid character range	invalid character range	func main(){print(match "새"{"한글"..="힣"=>1,_=>0})}
+function main: non-exhaustive match on invalid.상태	non-exhaustive match on 상태	enum 상태{부화(int),없음}func main(){print(match 부화(2){부화(_) => 1})}
+function main: expected int, found string	expected int, found string	func 값<羽>(새:羽)->羽{새}func main(){print(값<int>("청"))}
+function main: expected Task<int>, found Task<string>	expected Task<int>, found Task<string>	func 색(이름:string)->string{이름}func main(){let 값:Task<int>=async 색("청");print(값.await())}
+function main: unknown pattern field '다른'	unknown pattern field 다른	type É={이름:int}func main(){let 값:É={이름:1};print(match 값{É{다른:새}=>새})}

@@ -1,0 +1,140 @@
+import std.bootstrap.resolvePath;
+import std.io.readFile;
+
+export class PackageGraph() {
+    let root:string=""
+    let sourceRoot:string=""
+    const names:string[]=[]
+    const paths:Map<string,string>=Map()
+    const dependencies:Map<string,string[]>=Map()
+
+    func resolve() {
+        let directory=resolvePath("",".",1)
+        if directory=="" {panic("cannot resolve current directory")}
+        this.sourceRoot=directory
+        let foundSrc=false
+        let packageDir=""
+        while true {
+            const parts=directory.split("/")
+            if !foundSrc && parts[parts.length()-1]=="src" {this.sourceRoot=directory;foundSrc=true}
+            if resolvePath(directory,"Naviary.pkg",0)!="" {packageDir=directory;break}
+            const parent=resolvePath(directory,"..",1)
+            if parent=="" || parent==directory {break}
+            directory=parent
+        }
+        if packageDir=="" {return}
+        const packages:string[][]=[[packageDir,"",""]]
+        const versions:Map<string,string>=Map()
+        const visiting:Map<string,bool>=Map()
+        let top=1
+        while top>0 {
+            top-=1
+            const pending=packages[top]
+            if pending[2]=="done" {visiting[pending[0]]=false;continue}
+            let folder=pending[0]
+            if pending[2]!="" {
+                folder=resolvePath(pending[2],pending[0],1)
+                if folder=="" {panic(pending[2]+"/"+pending[0]+": cannot open dependency directory")}
+            }
+            if visiting[folder] ?? false {panic("cyclic package dependency at "+folder)}
+            const manifest=resolvePath(folder,"Naviary.pkg",0)
+            if manifest=="" {panic(folder+"/Naviary.pkg: cannot open package manifest")}
+            const text=match readFile(manifest){Ok(value)=>value,Err(reason)=>panic(manifest+": "+reason)}
+            let name=""
+            let version=""
+            const links:string[]=[]
+            const addresses:Map<string,string>=Map()
+            let line=0
+            for value in text.split("\n") {
+                line+=1
+                const row=value.trim()
+                if row=="" || row.at(0)=="#" {continue}
+                const location=manifest+":"+toString(line)+": "
+                const words:string[]=[]
+                let at=0
+                let word=""
+                while at<row.length() {
+                    const ch=row.at(at);at+=1
+                    if ch.trim()=="" {
+                        if word!="" {words.append(word);word=""}
+                        if words.length()==2 {break}
+                    } else {word+=ch}
+                }
+                if words.length()==0 {panic(location+"expected 'package NAME VERSION' or 'path NAME PATH'")}
+                if words.length()!=2 {panic(location+"missing value")}
+                let rest=""
+                while at<row.length() {rest+=row.at(at);at+=1}
+                rest=rest.trim()
+                const key=words[1]
+                const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
+                let valid=alphabet.contains(key.at(0)) && key!="std"
+                let pos=1
+                while pos<key.length() {
+                    const ch=key.at(pos);pos+=1
+                    if !alphabet.contains(ch) && !"0123456789".contains(ch) {valid=false;break}
+                }
+                if !valid {panic(location+"package names must be identifiers and cannot be 'std'")}
+                if words[0]=="package" && name=="" {
+                    const numbers=rest.split(".")
+                    valid=numbers.length()==3
+                    for part in numbers {
+                        if part=="" {valid=false}
+                        let number:i64=0
+                        let index=0
+                        while index<part.length() {
+                            const ch=part.at(index);index+=1
+                            if !"0123456789".contains(ch) {valid=false;break}
+                            let digit=0
+                            while "0123456789".at(digit)!=ch {digit+=1}
+                            number=number*10+digit
+                            if number>4294967295 {valid=false;break}
+                        }
+                    }
+                    if !valid {panic(location+"expected numeric MAJOR.MINOR.PATCH version")}
+                    name=key;version=rest
+                } else if words[0]=="path" && rest!="" {
+                    if addresses.contains(key) {panic(location+"duplicate dependency")}
+                    addresses[key]=rest
+                    links.append(key)
+                    let n=links.length()-1
+                    while n>0 && links[n-1]>key {links[n]=links[n-1];n-=1}
+                    links[n]=key
+                } else {panic(location+"unexpected or duplicate manifest directive")}
+            }
+            if name=="" {panic(manifest+": missing package declaration")}
+            if pending[1]=="" {this.root=name}
+            else if pending[1]!=name {panic(folder+" declares package '"+name+"' but dependency is named '"+pending[1]+"'")}
+            if this.paths.contains(name) {
+                const saved=this.paths[name] ?? ""
+                if saved!=folder {panic("package '"+name+"' resolves to both "+saved+" and "+folder)}
+                continue
+            }
+            this.paths[name]=folder
+            this.dependencies[name]=links
+            let saved="package "+name+" "+version+"\n"
+            this.names.append(name)
+            let n=this.names.length()-1
+            while n>0 && this.names[n-1]>name {this.names[n]=this.names[n-1];n-=1}
+            this.names[n]=name
+            visiting[folder]=true
+            let next=[folder,name,"done"]
+            if top==packages.length() {packages.append(next)} else {packages[top]=next}
+            top+=1
+            for key in links {
+                const address=addresses[key] ?? ""
+                next=[address,key,folder]
+                if top==packages.length() {packages.append(next)} else {packages[top]=next}
+                top+=1
+                saved+="path "+name+" "+key+" "+address+"\n"
+            }
+            versions[name]=saved
+        }
+        const lock=resolvePath(packageDir,"Naviary.lock",2)
+        if lock=="" && (this.dependencies[this.root] ?? []).length()==0 {return}
+        if lock=="" || resolvePath(packageDir,"Naviary.lock",0)=="" {panic(packageDir+"/Naviary.lock: run 'naviary pkg lock'")}
+        let expected="# Naviary package lock v1\n"
+        for name in this.names {expected+=versions[name] ?? ""}
+        const saved=match readFile(lock){Ok(data)=>data,Err(reason)=>panic(lock+": "+reason+"; run 'naviary pkg lock'")}
+        if saved!=expected {panic(lock+" is stale; run 'naviary pkg lock'")}
+    }
+}

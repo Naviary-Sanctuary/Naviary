@@ -23,12 +23,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <io.h>
-#include <sys/stat.h>
 #else
 #include <ucontext.h>
 #include <sys/mman.h>
@@ -1260,10 +1260,11 @@ void na_shutdown(void) {
     tokens.by_id = tokens.table = NULL;
     tokens.capacity = tokens.length = 0;
     if (gc.verbose) fprintf(stderr,
-        "Naviary GC: minor=%zu major=%zu peak_bytes=%zu live_bytes=%zu max_pause_us=%.1f max_minor_us=%.1f max_major_pause_us=%.1f max_heap_wait_us=%.1f max_pause_cpu_us=%.1f cpu_at_worst_pause_us=%.1f\n",
+        "Naviary GC: minor=%zu major=%zu peak_bytes=%zu live_bytes=%zu max_pause_us=%.1f max_minor_us=%.1f max_major_pause_us=%.1f max_heap_wait_us=%.1f max_pause_cpu_us=%.1f cpu_at_worst_pause_us=%.1f max_mark_start_us=%.3f max_mark_end_us=%.3f\n",
         gc.stats.minor_cycles, gc.stats.major_cycles, gc.stats.peak_bytes, gc.stats.bytes,
         gc.stats.max_pause_ns / 1000., gc.stats.max_minor_ns / 1000., gc.stats.max_major_pause_ns / 1000., gc.stats.max_heap_wait_ns / 1000.,
-        gc.stats.max_pause_cpu_ns / 1000., gc.stats.cpu_at_worst_pause_ns / 1000.);
+        gc.stats.max_pause_cpu_ns / 1000., gc.stats.cpu_at_worst_pause_ns / 1000.,
+        gc.stats.max_mark_start_ns / 1000., gc.stats.max_mark_end_ns / 1000.);
 }
 
 // Only the mutator starts a cycle; an idle worker cannot access the heap.
@@ -2236,12 +2237,20 @@ static void *file_worker(void *argument) {
     int flags=work->writing ? O_WRONLY|O_CREAT|O_TRUNC : O_RDONLY;
 #ifdef _WIN32
     int units=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,work->path,-1,NULL,0);
-    wchar_t *path=units ? malloc(storage_size((size_t)units,sizeof *path,0)) : NULL;
+    wchar_t *path=units ? malloc(storage_size((size_t)units+8,sizeof *path,0)) : NULL;
     if (!units) work->error=EINVAL;
     else if (!path) work->error=ENOMEM;
     else if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,work->path,-1,path,units)) work->error=EINVAL;
     else if (atomic_load(&work->cancelled)) work->error=ECANCELED;
     else {
+        for (wchar_t *ch=path; *ch; ++ch) if (*ch==L'/') *ch=L'\\';
+        if (units>=MAX_PATH && path[1]==L':' && path[2]==L'\\') {
+            memmove(path+4,path,(size_t)units*sizeof *path);
+            memcpy(path,L"\\\\?\\",4*sizeof *path);
+        } else if (units>=MAX_PATH && !wcsncmp(path,L"\\\\",2) && wcsncmp(path,L"\\\\?\\",4)) {
+            memmove(path+8,path+2,(size_t)(units-2)*sizeof *path);
+            memcpy(path,L"\\\\?\\UNC\\",8*sizeof *path);
+        }
         work->fd=_wopen(path,flags|_O_BINARY|_O_NOINHERIT,_S_IREAD|_S_IWRITE);
         if (work->fd<0) work->error=errno;
     }
@@ -2368,6 +2377,135 @@ static NaValue file_io(NaValue filename, const NaValue *content) {
 }
 
 NaValue na_builtin(const char *name, const NaValue *args, size_t argc) {
+    if (!strcmp(name, "std.bootstrap.resolvePath") && argc == 3) {
+        const char *base = string_bytes(args[0]), *part = string_bytes(args[1]);
+        size_t prefix = args[0].as.p->length, length = args[1].as.p->length;
+        int64_t kind = args[2].as.i;
+        if (!length || memchr(base, 0, prefix) || memchr(part, 0, length)) return na_string("",0);
+#ifdef _WIN32
+        bool separator = part[0] == '/' || part[0] == '\\';
+        if (length > 1 && part[1] == ':') prefix = 0;
+        else if (separator && length > 1 && (part[1] == '/' || part[1] == '\\')) prefix = 0;
+        else if (separator) {
+            // A rooted component retains the declaring path's drive or UNC server and share.
+            if (prefix>1 && base[1]==':') prefix=2;
+            else if (prefix>2 && (base[0]=='/' || base[0]=='\\') && (base[1]=='/' || base[1]=='\\')) {
+                unsigned separators=0;
+                for (size_t i=2; i<prefix; ++i) {
+                    if ((base[i]=='/' || base[i]=='\\') && ++separators==2) {prefix=i;break;}
+                }
+            } else prefix=0;
+            if (prefix) {++part;--length;}
+        }
+#else
+        if (part[0] == '/') prefix = 0;
+#endif
+        char *joined = malloc(storage_size(prefix,1,storage_size(length,1,2)));
+        if (!joined) na_fail("out of memory");
+        memcpy(joined,base,prefix);
+        if (prefix && base[prefix-1] != '/') joined[prefix++] = '/';
+        memcpy(joined+prefix,part,length+1);
+        char *resolved = NULL;
+#ifdef _WIN32
+        int units = MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,joined,-1,NULL,0);
+        wchar_t *path = units ? malloc(storage_size((size_t)units,sizeof *path,0)) : NULL;
+        if (units && !path) na_fail("out of memory");
+        if (path && MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,joined,-1,path,units)) {
+            for (wchar_t *ch=path; *ch; ++ch) if (*ch==L'/') *ch=L'\\';
+            // Resolve dot components before passing the absolute path to the wide, extended-length API.
+            DWORD count=GetFullPathNameW(path,0,NULL,NULL);
+            wchar_t *full=count ? malloc(storage_size((size_t)count+8,sizeof *full,0)) : NULL;
+            if (count && !full) na_fail("out of memory");
+            DWORD written=full ? GetFullPathNameW(path,count,full+8,NULL) : 0;
+            if (written && written<count) {
+                wchar_t *native=full+8;
+                if (!wcsncmp(native,L"\\\\",2) && wcsncmp(native,L"\\\\?\\",4)) {
+                    native-=6;memcpy(native,L"\\\\?\\UNC\\",8*sizeof *native);
+                } else if (native[1]==L':') {
+                    native-=4;memcpy(native,L"\\\\?\\",4*sizeof *native);
+                }
+                HANDLE file=CreateFileW(native,FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                                        NULL,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,NULL);
+                BY_HANDLE_FILE_INFORMATION info;
+                if (file!=INVALID_HANDLE_VALUE && GetFileInformationByHandle(file,&info)
+                    && (kind==2 || !!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==(kind==1))) {
+                    DWORD needed=GetFinalPathNameByHandleW(file,NULL,0,FILE_NAME_NORMALIZED);
+                    wchar_t *target=needed ? malloc(storage_size((size_t)needed,sizeof *target,0)) : NULL;
+                    if (needed && !target) na_fail("out of memory");
+                    DWORD size=target ? GetFinalPathNameByHandleW(file,target,needed,FILE_NAME_NORMALIZED) : 0;
+                    if (size && size<needed) {
+                        wchar_t *start=target;
+                        if (!wcsncmp(start,L"\\\\?\\UNC\\",8)) {start+=6;start[0]=L'\\';}
+                        else if (!wcsncmp(start,L"\\\\?\\",4)) start+=4;
+                        int bytes=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,start,-1,NULL,0,NULL,NULL);
+                        if (bytes) {
+                            resolved=malloc((size_t)bytes);
+                            if (!resolved) na_fail("out of memory");
+                            if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,start,-1,resolved,bytes,NULL,NULL)) {free(resolved);resolved=NULL;}
+                            else for (char *ch=resolved; *ch; ++ch) if (*ch=='\\') *ch='/';
+                        }
+                    }
+                    free(target);
+                }
+                if (file!=INVALID_HANDLE_VALUE) CloseHandle(file);
+            }
+            free(full);
+        }
+        free(path);
+#else
+        struct stat info;
+        if (stat(joined,&info)==0 && (kind==2 || (kind==1 ? S_ISDIR(info.st_mode) : S_ISREG(info.st_mode))))
+            resolved=realpath(joined,NULL);
+#endif
+        free(joined);
+        NaValue result=resolved ? na_string(resolved,strlen(resolved)) : na_string("",0);
+        free(resolved);
+        return result;
+    }
+    if (!strcmp(name, "std.bootstrap.input") && argc == 0) {
+        size_t used = 0, capacity = 8192;
+        char *text = malloc(capacity);
+        if (!text) na_fail("out of memory");
+        for (;;) {
+            used += fread(text + used, 1, capacity - used, stdin);
+            if (ferror(stdin)) {
+                free(text);
+                na_fail("could not read source input");
+            }
+            if (feof(stdin)) break;
+            if (used == capacity) {
+                if (capacity > SIZE_MAX / 2) {
+                    free(text);
+                    na_fail("source input too large");
+                }
+                capacity *= 2;
+                char *next = realloc(text, capacity);
+                if (!next) {
+                    free(text);
+                    na_fail("out of memory");
+                }
+                text = next;
+            }
+        }
+        size_t scalars;
+        if (!utf8_count(text, used, &scalars)) {
+            free(text);
+            fputs("Naviary panic: invalid UTF-8 source\n", stderr);
+            exit(1);
+        }
+        NaValue input = na_string(text, used);
+        free(text);
+        return input;
+    }
+    if (!strcmp(name, "std.bootstrap.character") && argc == 1) {
+        const unsigned char *text = (const unsigned char *)string_bytes(args[0]);
+        size_t length = args[0].as.p->length;
+        uint32_t scalar;
+        if (!length || utf8_read(text, length, &scalar) != length)
+            na_fail("expected one Unicode scalar");
+        uint8_t page = identifier_pages[scalar >> 8];
+        return na_int((int64_t)scalar * 8 + identifier_blocks[page][scalar & 255]);
+    }
     if (!strncmp(name, "Array.", 6)) {
         const char *op = name + 6;
         bool map = !strcmp(op, "map"), filter = !strcmp(op, "filter"), each = !strcmp(op, "forEach");

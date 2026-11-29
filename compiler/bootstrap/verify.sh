@@ -23,7 +23,7 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records; do
+for sample in unicode generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records; do
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
     (cd "$base" && "$work/stage3" < "$sample.navi") > "$work/$sample.c"
     "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
@@ -35,7 +35,7 @@ for sample in field_initializers tasks enums patterns lambdas interfaces inherit
         continue
     fi
     case "$sample" in
-        field_initializers|tasks|enums|patterns|lambdas|interfaces|inheritance|classes|optionals|globals|defer|floats|results|collections|callbacks|records|tuples)
+        unicode|generic_classes|generic_functions|field_initializers|tasks|enums|patterns|lambdas|interfaces|inheritance|classes|optionals|globals|defer|floats|results|collections|callbacks|records|tuples)
             NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
             NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
             grep -Eq 'major=[1-9][0-9]*' "$work/seed-gc"
@@ -49,7 +49,7 @@ for sample in field_initializers tasks enums patterns lambdas interfaces inherit
     if [ "$sample" = flock ]; then test "$(cat "$work/expected")" = "Flock total 42"; fi
     cmp "$work/expected" "$work/actual"
     case "$sample" in
-        field_initializers|tasks|enums|patterns|lambdas|callbacks|records|tuples|optionals|globals|defer)
+        generic_classes|generic_functions|field_initializers|tasks|enums|patterns|lambdas|callbacks|records|tuples|optionals|globals|defer)
             NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
             NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
             grep -Eq 'minor=[1-9][0-9]*' "$work/seed-gc"
@@ -60,6 +60,7 @@ for sample in field_initializers tasks enums patterns lambdas interfaces inherit
 done
 
 "${NAVIARY_PYTHON:-python3}" "$base/check_diagnostics.py" "$seed_compiler" "$work/stage3" "$work"
+"${NAVIARY_PYTHON:-python3}" "$base/check_packages.py" "$seed_compiler" "$work/stage3" "$work/runtime"
 
 for test in type name arity totality mutation range upper lower small_upper small_lower short_upper short_lower wide_upper wide_lower; do
     case "$test" in
@@ -182,7 +183,7 @@ for test in private absent cycle ambiguous conflict unknown_export mangled wildc
         exit 1
     fi
 done
-echo "The compiler compiled its own two source modules. Module and file I/O outputs matched the seed. Both compilers rejected eleven additional invalid programs."
+echo "The standalone stages compiled the compiler, lexer and package resolver. Module and file I/O outputs matched the seed. Both compilers rejected eleven additional invalid programs."
 
 if [ -n "${NAVIARY_BOOTSTRAP_REPORT:-}" ]; then
     "${NAVIARY_PYTHON:-python3}" "$base/../tests/spec_conformance.py" "$work/stage3" --bootstrap-report "$work/runtime" "$NAVIARY_BOOTSTRAP_REPORT"
