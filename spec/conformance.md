@@ -80,6 +80,12 @@ compiler/bootstrap/verify.sh compiler/target/release/naviary
 
 ## 자체 컴파일러의 남은 범위
 
+`88e32a69`에서 macOS·Linux·Windows의 x86-64와 ARM64 러너 여섯 곳이 공개 입력 138개를 세 차례 검사했습니다. Rust CLI는 매번 138개를 통과했습니다. 자체 컴파일러는 정상 출력 110/117개, 정적 진단 18/18개, 실행 오류 2/3개가 일치했습니다. Windows x86-64의 추가 32비트 부트스트랩은 생성된 C 파일이 선언 중간에서 끝나 실패했습니다. [검사 원로그](measurements/native-gc-46295903717.zip) · [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46295903717)
+
+여덟 실패에는 제네릭 클래스와 함수, 생성자 추론, 제네릭 파이프 호출, 옵셔널로 감싼 타입 인자의 식별, 구조적 캐스트, 실제 타입과 다른 캐스트의 실행 오류가 포함됩니다. 자체 컴파일러의 패키지 해석과 CLI 도구의 구현 범위는 공개 언어 예제와 별도로 평가합니다.
+
+### 이전 c2d5d668 결과
+
 커밋 `c2d5d668`에서 macOS·Linux·Windows의 x86-64와 ARM64 러너마다 세 번씩 같은 138개 입력을 검사했습니다. Rust CLI는 138개를 통과했습니다. 자체 컴파일러는 정상 실행, 정적 진단, 실행 오류를 합해 76개에서 기대 동작을 재현했습니다. 여섯 환경의 세 회차가 모두 같은 결과였습니다. [18개 자체 컴파일러 검사 원로그](measurements/native-gc-46287751260.zip)
 
 | 검사 유형 | Rust CLI | Naviary 자체 컴파일러 | 자체 컴파일러 미달 |

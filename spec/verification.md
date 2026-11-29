@@ -17,6 +17,12 @@ The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and 
 
 ## Current verification results
 
+On `88e32a69`, all six 64-bit hosts completed three independent functional rounds. Every Unix round passed 61 Rust tests, every Windows round passed 60, and every round passed all 138 public CLI probes and all nine roadmap examples. Three self-hosted stages produced identical C and executable bytes on each host. The two compilers rejected the 419 shared invalid programs and malformed UTF-8 inputs. The standalone stage matched 130 of 138 public probes in every round. [Run and host logs](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46295903717) · [Qualification archive](measurements/native-gc-46295903717.zip)
+
+The additional PE32 bootstrap on Windows x86-64 stopped during C generation. The remaining two PE32 heap programs and this host's graph mutation measurements were skipped. The collector-only graph and three 300-second service trials on this host did run. All 18 services across the six hosts ended with zero managed bytes. The graph mutation gate passed on 1 of five measured hosts, the collector-only gate on 5 of six and all three service trials on 1 of six. [GC measurements](performance.md)
+
+### Earlier c2d5d668 verification
+
 On `c2d5d6683413`, all six native runners completed three rounds. Each round passed all 138 Rust CLI fixtures and nine native roadmap examples. Unix hosts passed 60 Rust tests per round and Windows hosts passed 59. Every host compiled the self-hosted compiler through three stages and checked generated C and executable bytes. Windows hosts also ran the DLL lifecycle checks. The x86-64 Windows host compiled and executed an additional 32-bit bootstrap and ran six PE32 graph/service processes through WOW64. [Workflow and job logs](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46287751260)
 
 All 18 standalone inventories matched 63 of 117 normal outputs, 11 of 18 compile diagnostics and 2 of 3 runtime errors. Both compilers rejected all 204 shared invalid inputs and four malformed UTF-8 streams. On local ARM64 macOS and Linux, three additional rounds covered debug, release and clean release builds and the complete public suite. Separate final-build differential tests covered 98 Result flow cases, 90 collection cases, 62 array spread and sum cases, and 157 variadic call cases. The standalone compiler allocates large shadow frames on the heap, retaining their return values through cleanup. [Standalone stages and differential tests](measurements/bootstrap-c2d5d668.zip)
