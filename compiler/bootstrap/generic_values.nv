@@ -1,0 +1,5 @@
+export class Methods<A> {
+    static func identity<A>(value:A)->A {value}
+    static func fits<T>(value:int)->bool {value is T}
+    func instance<T>(value:T)->T {value}
+}

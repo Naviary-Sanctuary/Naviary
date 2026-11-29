@@ -1676,98 +1676,130 @@ impl<'a> Checker<'a> {
     }
 
     fn expression(&mut self, e: &Expr, scope: &mut Scope, hint: Option<&Type>) -> Checked<Type> {
+        // The precedence parser builds a left spine for chains such as a+b+c.
+        // Check each node with its original type context and source position.
+        let entry = e;
+        let destination = hint;
+        let mut first = e;
+        let mut parents = Vec::new();
+        while let ExprKind::Binary(_, left, _) = &first.kind
+            && matches!(left.kind, ExprKind::Binary(..))
+        {
+            if let Some(check) = &scope.loop_check {
+                check.borrow_mut().nodes.push(first as *const _ as usize);
+            }
+            parents.push(first);
+            first = left;
+        }
         if let Some(check) = &scope.loop_check {
-            check.borrow_mut().nodes.push(e as *const _ as usize);
+            check.borrow_mut().nodes.push(first as *const _ as usize);
         }
-        let inferred = hint.is_some_and(|t| t.is("$inferred"));
-        let hint = hint.filter(|t| {
-            (!t.is("$discard") && !inferred)
-                || matches!(
-                    e.kind,
-                    ExprKind::If(..) | ExprKind::Block(..) | ExprKind::Match(..)
-                )
-        });
-        let ty = self.expr_kind(e, scope, hint).map_err(|s| {
-            if s.starts_with("byte ") {
-                s
+        let mut previous = None;
+        for e in std::iter::once(first).chain(parents.into_iter().rev()) {
+            let hint = if std::ptr::eq(e, entry) {
+                destination
             } else {
-                format!("byte {}: {s}", e.span.start())
-            }
-        })?;
-        let ty = if inferred
-            && let ExprKind::Name(name) = &e.kind
-            && let Some((_, id)) = scope.origins.get(name)
-            && scope.non_nil.contains(id)
-            && !scope.branch_non_nil.contains(id)
-            && let Some((declared @ Type::Optional(_), _)) = scope.locals.get(name)
-        {
-            declared.clone()
-        } else {
-            ty
-        };
-        let wanted = match hint {
-            Some(Type::Optional(inner)) => Some(inner.as_ref()),
-            other => other,
-        };
-        let id = e as *const _ as usize;
-        self.intermediate_widths.remove(&id);
-        if let ExprKind::Int(n) = e.kind
-            && wanted.and_then(Type::numeric).is_none()
-            && !Numeric::Signed(usize::BITS).fits(n)
-        {
-            return Err(format!(
-                "byte {}: integer literal exceeds int",
-                e.span.start()
-            ));
-        }
-        let mut intermediate = None;
-        let ty = if let (Some(to), Some(from)) = (wanted.and_then(Type::numeric), ty.numeric()) {
-            let literal = match &e.kind {
-                ExprKind::Int(n) => Some(*n),
-                ExprKind::Unary(sign, value) if sign == "-" => match value.kind {
-                    ExprKind::Int(n) => n.checked_neg(),
-                    _ => None,
-                },
-                _ => None,
+                None
             };
-            if literal.is_some_and(|n| !to.fits(n)) {
-                return Err(format!(
-                    "byte {}: integer literal exceeds {}",
-                    e.span.start(),
-                    to.ty().label()
-                ));
-            }
-            let float_literal = matches!(e.kind, ExprKind::Float(_))
-                || matches!(&e.kind,ExprKind::Unary(op,v) if (op=="-" || op=="+") && matches!(v.kind, ExprKind::Float(_)));
-            if to.promotes(from)
-                || literal.is_some()
-                || (float_literal && matches!(to, Numeric::Float(_)))
-            {
-                if from != to && literal.is_none() && !float_literal {
-                    intermediate = Some(from);
+            let inferred = hint.is_some_and(|t| t.is("$inferred"));
+            let hint = hint.filter(|t| {
+                (!t.is("$discard") && !inferred)
+                    || matches!(
+                        e.kind,
+                        ExprKind::If(..) | ExprKind::Block(..) | ExprKind::Match(..)
+                    )
+            });
+            let ty = match (previous.take(), &e.kind) {
+                (Some(left), ExprKind::Binary(op, a, b)) => {
+                    self.binary(op, a, b, scope, hint, left)
                 }
-                to.ty()
+                _ => self.expr_kind(e, scope, hint),
+            }
+            .map_err(|s| {
+                if s.starts_with("byte ") {
+                    s
+                } else {
+                    format!("byte {}: {s}", e.span.start())
+                }
+            })?;
+            let ty = if inferred
+                && let ExprKind::Name(name) = &e.kind
+                && let Some((_, id)) = scope.origins.get(name)
+                && scope.non_nil.contains(id)
+                && !scope.branch_non_nil.contains(id)
+                && let Some((declared @ Type::Optional(_), _)) = scope.locals.get(name)
+            {
+                declared.clone()
             } else {
                 ty
+            };
+            let wanted = match hint {
+                Some(Type::Optional(inner)) => Some(inner.as_ref()),
+                other => other,
+            };
+            let id = e as *const _ as usize;
+            self.intermediate_widths.remove(&id);
+            if let ExprKind::Int(n) = e.kind
+                && wanted.and_then(Type::numeric).is_none()
+                && !Numeric::Signed(usize::BITS).fits(n)
+            {
+                return Err(format!(
+                    "byte {}: integer literal exceeds int",
+                    e.span.start()
+                ));
             }
-        } else if let (Some(Type::Optional(target)), Type::Optional(source)) = (hint, &ty)
-            && let (Some(to), Some(from)) = (target.numeric(), source.numeric())
-            && to.promotes(from)
-        {
-            if from != to {
-                intermediate = Some(from);
+            let mut intermediate = None;
+            let ty = if let (Some(to), Some(from)) = (wanted.and_then(Type::numeric), ty.numeric())
+            {
+                let literal = match &e.kind {
+                    ExprKind::Int(n) => Some(*n),
+                    ExprKind::Unary(sign, value) if sign == "-" => match value.kind {
+                        ExprKind::Int(n) => n.checked_neg(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if literal.is_some_and(|n| !to.fits(n)) {
+                    return Err(format!(
+                        "byte {}: integer literal exceeds {}",
+                        e.span.start(),
+                        to.ty().label()
+                    ));
+                }
+                let float_literal = matches!(e.kind, ExprKind::Float(_))
+                    || matches!(&e.kind,ExprKind::Unary(op,v) if (op=="-" || op=="+") && matches!(v.kind, ExprKind::Float(_)));
+                if to.promotes(from)
+                    || literal.is_some()
+                    || (float_literal && matches!(to, Numeric::Float(_)))
+                {
+                    if from != to && literal.is_none() && !float_literal {
+                        intermediate = Some(from);
+                    }
+                    to.ty()
+                } else {
+                    ty
+                }
+            } else if let (Some(Type::Optional(target)), Type::Optional(source)) = (hint, &ty)
+                && let (Some(to), Some(from)) = (target.numeric(), source.numeric())
+                && to.promotes(from)
+            {
+                if from != to {
+                    intermediate = Some(from);
+                }
+                Type::Optional(Box::new(to.ty()))
+            } else {
+                ty
+            };
+            // Calls and operators produce their declared width before a contextual conversion.
+            // Literals adopt their destination width directly, and a nil optional stays nil.
+            if let Some(width @ (Numeric::Signed(8 | 16 | 32) | Numeric::Float(32))) = intermediate
+            {
+                self.intermediate_widths.insert(id, width);
             }
-            Type::Optional(Box::new(to.ty()))
-        } else {
-            ty
-        };
-        // Calls and operators produce their declared width before a contextual conversion.
-        // Literals adopt their destination width directly, and a nil optional stays nil.
-        if let Some(width @ (Numeric::Signed(8 | 16 | 32) | Numeric::Float(32))) = intermediate {
-            self.intermediate_widths.insert(id, width);
+            self.types.insert(id, ty.clone());
+            previous = Some(ty);
         }
-        self.types.insert(id, ty.clone());
-        Ok(ty)
+        Ok(previous.unwrap())
     }
 
     fn expr_kind(&mut self, e: &Expr, scope: &mut Scope, hint: Option<&Type>) -> Checked<Type> {
@@ -2149,7 +2181,10 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Type::named("bool"))
             }
-            Binary(op, a, b) => self.binary(op, a, b, scope, hint),
+            Binary(op, a, b) => {
+                let left = self.expression(a, scope, None)?;
+                self.binary(op, a, b, scope, hint, left)
+            }
             Call(callee, types, args) | PipeCall(callee, types, args) => {
                 self.invocation(e, callee, types, args, scope, value_hint)
             }
@@ -2257,8 +2292,8 @@ impl<'a> Checker<'a> {
         b: &Expr,
         scope: &mut Scope,
         hint: Option<&Type>,
+        left: Type,
     ) -> Checked<Type> {
-        let left = self.expression(a, scope, None)?;
         let assignment =
             op == "=" || (op.ends_with('=') && !matches!(op, "==" | "!=" | "<=" | ">=" | "..="));
         if assignment {

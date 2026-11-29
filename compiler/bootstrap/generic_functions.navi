@@ -1,3 +1,5 @@
+import generic_values as library;
+import generic_values.Methods as Calls;
 interface Named {func name()->string}
 interface Counted {func count()->int}
 class Bird(label:string):Named,Counted {func name()->string{this.label};func count()->int{this.label.length()}}
@@ -16,6 +18,13 @@ func retain<T:Named>(bird:T)->T {
 }
 func twice(x:int)->int{x*2}
 func main() {
+    print(library.Methods::identity<int>(4))
+    print(Calls::identity("inferred"))
+    const method:func(int)->int=Calls::identity
+    print(method(6))
+    print(Calls::fits<int>(8))
+    print((async Calls::identity<string>("task")).await())
+    print(Calls<string>().instance<int>(7))
     const kept=retain(Bird("macaw"))
     const id:func(Bird)->Bird=identity
     print(id(kept).name())

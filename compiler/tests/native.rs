@@ -317,11 +317,13 @@ func main() {{
     print("{{anchor.label}} {{total}} {{visits}} {{entered}}")
 }}
 "#,
-            "Bird(\"temporary\")\n".repeat(count)
+            "Bird(\"temporary\"); 1 + 2 + 3\n".repeat(count)
         );
         fs::write(&path, program).unwrap();
         let checked = compiler::modules::check(&path).unwrap();
-        metadata.push(compiler::native::Native::lower(&checked).metadata);
+        let native = compiler::native::Native::lower(&checked);
+        assert!(!native.program.contains("NaValue *const roots=calloc("));
+        metadata.push(native.metadata);
     }
     assert_eq!(metadata[0], metadata[1]);
     let run = Command::new(env!("CARGO_BIN_EXE_naviary"))
@@ -589,4 +591,35 @@ func main(){
         .map(|depth| (0..80).map(|i| 2 * (depth + i)).sum::<i32>())
         .sum();
     assert_eq!(run.stdout, format!("21\n{total}\n5\n").as_bytes());
+}
+
+#[test]
+fn long_boolean_chains_short_circuit_on_the_default_compiler_thread() {
+    let temp = BuildDir::create(&env::temp_dir()).unwrap();
+    let path = temp.path().join("boolean_chain.navi");
+    let and = "&&counter.tick()".repeat(160);
+    let or = "||counter.tick()".repeat(160);
+    fs::write(
+        &path,
+        format!(
+            "class Counter(mut hits:int){{func tick()->bool{{this.hits+=1;this.hits<5}}}}
+             func main(){{const counter=Counter(0);print(true{and});print(counter.hits);
+                          print(false{or});print(counter.hits)}}"
+        ),
+    )
+    .unwrap();
+    let program = compiler::modules::check(&path).unwrap();
+    let _native = compiler::native::Native::lower(&program);
+    let run = Command::new(env!("CARGO_BIN_EXE_naviary"))
+        .arg("run")
+        .arg(&path)
+        .env("NAVIARY_GC_THRESHOLD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"false\n5\nfalse\n165\n");
 }

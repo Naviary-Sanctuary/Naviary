@@ -109,7 +109,7 @@ impl Function {
         }
         writeln!(program, "{signature} {{").unwrap();
         if library {
-            program.push_str("#ifdef _WIN32\nna_embedding_start();\n#else\npthread_mutex_lock(&na_embedding_lock);\n#endif\n");
+            program.push_str("NA_LIBRARY_ENTER();\n");
         }
         writeln!(
             program,
@@ -129,7 +129,7 @@ impl Function {
         }
         program.push_str("na_leave(&frame);\n");
         if library {
-            program.push_str("#ifdef _WIN32\nif (!--na_embedding_depth) ReleaseSRWLockExclusive(&na_embedding_lock);\n#else\npthread_mutex_unlock(&na_embedding_lock);\n#endif\n");
+            program.push_str("NA_LIBRARY_LEAVE();\n");
         }
         if self.result.c_type() != Some("void") {
             program.push_str("return returned;\n");

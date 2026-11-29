@@ -16,8 +16,9 @@ seed, bootstrap, work = sys.argv[1:]
 source = Path(work) / "invalid.navi"
 control = b'class Bird(name: string) {} func main() {let x: Bird? = Bird("x"); print(x?.name ?? "absent")}\r\n'
 (Path(work) / "startup_dependency.nv").write_bytes(b'export const value=3 print(value)\r\n')
+(Path(work) / "foreign_peer.nv").write_bytes(b"export extern func bird_name(x:i32)->i32{x}\n")
 cases = [("control", 0, b"", b"", control)]
-for group in ("generic-class", "generic-function", "field", "task", "enum", "pattern", "interface", "inheritance", "startup", "callback", "text", "global", "defer", "class", "optional", "numeric", "result", "collection", "tuple", "argument", "record", "lambda", "unicode"):
+for group in ("foreign", "generic-class", "generic-function", "field", "task", "enum", "pattern", "interface", "inheritance", "startup", "callback", "text", "global", "defer", "class", "optional", "numeric", "result", "collection", "tuple", "argument", "record", "lambda", "unicode"):
     fixture = Path(__file__).with_name(f"{group}-errors.txt")
     rows = fixture.read_bytes().splitlines(keepends=True)
     if not rows:

@@ -13,6 +13,7 @@ fn main() {
         .args([
             "-std=c11",
             "-O2",
+            "-fPIC",
             "-pthread",
             "-c",
             "runtime/naviary.c",

@@ -1,0 +1,10 @@
+a C-callable function definition requires 'export extern func'	a C-callable function definition requires 'export extern func'	extern func simple(x:int)->int{x}func main(){print(simple(2))}
+C signatures support bool, numeric types, UTF-8 string, and void return	external functions cannot be generic	export extern func simple<T>(x:T)->T{x}func main(){print(simple(2))}
+C signatures support bool, numeric types, UTF-8 string, and void return	unsupported C ABI type i32[]	export extern func simple(...xs:i32)->i32{xs[0]}func main(){print(simple(2))}
+C signatures support bool, numeric types, UTF-8 string, and void return	unsupported C ABI type int[]	export extern func simple(x:int[])->int{x[0]}func main(){print(simple([2]))}
+conflicting C declarations for 'bird_name'	conflicting C declarations for 'bird_name'	import foreign_peer; export extern func bird_name(x:i32)->i32{x}func main(){print(bird_name(1))}
+conflicting C declarations for 'bird_name'	conflicting C declarations for 'bird_name'	import foreign_peer; extern func bird_name(x:string)->string func main(){print(bird_name("a"))}
+foreign symbols require an ASCII C identifier outside the runtime namespace	foreign symbols require an ASCII C identifier outside the runtime namespace	export extern func na_store(x:i32)->i32{x}func main(){print(2)}
+'switch' is a reserved C keyword	'switch' is a reserved C keyword	export extern func switch(x:i32)->i32{x}func main(){print(2)}
+foreign symbols require an ASCII C identifier outside the runtime namespace	foreign symbols require an ASCII C identifier outside the runtime namespace	export extern func 깃(x:i32)->i32{x}func main(){print(2)}
+expected i32, found string	expected i32, found string	export extern func simple(x:i32)->i32{"oops"}func main(){print(2)}

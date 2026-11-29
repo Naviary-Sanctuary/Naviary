@@ -1,0 +1,81 @@
+extern func bench_collect()
+extern func bench_managed_bytes()->i64
+
+class Wing(tag:int){}
+class Nest(chick:Wing){
+    constructor(tag:int){
+        this.chick=Wing(tag)
+        defer print(this.chick.tag)
+        bench_collect()
+    }
+}
+type Reader=func()->int
+
+func readers(){
+    let latest:Reader=()=>0
+    for i in 1..=3{
+        const chick=Wing(i)
+        latest=()=>chick.tag
+        defer print(latest())
+        defer print(chick.tag)
+    }
+    bench_collect()
+}
+
+func main(){
+    bench_collect()
+    const baseline=bench_managed_bytes()
+
+    Wing(1)
+    bench_collect()
+    print(bench_managed_bytes()-baseline)
+
+    if true{
+        const (first,last)=(Wing(4),Wing(7))
+        bench_collect()
+        print(first.tag+last.tag)
+    }
+    bench_collect()
+    print(bench_managed_bytes()-baseline)
+
+    for chick in [Wing(1),Wing(2)]{
+        if chick.tag==1{continue}
+        print(chick.tag)
+        break
+    }
+    bench_collect()
+    print(bench_managed_bytes()-baseline)
+
+    if true{
+        const select=(n:int)->Reader=>{
+            let i=0
+            while i<n{
+                i+=1
+                const chick=Wing(i)
+                if i==2{
+                    defer bench_collect()
+                    return ()=>chick.tag
+                }
+                continue
+            }
+            ()=>0
+        }
+        const read=select(3)
+        bench_collect()
+        print(read())
+    }
+    bench_collect()
+    print(bench_managed_bytes()-baseline)
+
+    readers()
+    bench_collect()
+    print(bench_managed_bytes()-baseline)
+
+    if true{
+        const nest=Nest(9)
+        bench_collect()
+        print(nest.chick.tag)
+    }
+    bench_collect()
+    print(bench_managed_bytes()-baseline)
+}

@@ -4,7 +4,7 @@ function main: expected int, found string	expected int, found string	class Box<T
 function main: invalid.Box requires 1 type arguments, got 0	missing type arguments for class	class Box<T>(mut value:T){func get()->T{this.value}func set(next:T){this.value=next}func echo<U>(u:U)->U{u}}func main(){const x:Box=Box(3)}
 function main: cannot infer type parameter 'T'	cannot infer type argument T	class A<T>{}func main(){A()}
 function main: expected 1 type arguments, found 2	wrong number of type arguments for Box	class Box<T>(mut value:T){func get()->T{this.value}func set(next:T){this.value=next}func echo<U>(u:U)->U{u}}func main(){Box<int,bool>(3)}
-expected expression, found "::"	expected call after type arguments	class A<T>(v:T){static func make(n:T)->A<T>{A<T>(n)}}func main(){print(A<int>::make(4).v)}
+expected expression, found "::"	expected call after type arguments	class A<T>(v:T){static func make<U>(n:U)->A<U>{A<U>(n)}}func main(){print(A<int>::make(4).v)}
 class invalid.A: method 'get' does not match invalid.I signature	incompatible override get	interface I<T>{func get()->T}class A:I<int>{func get()->string{"w"}}func main(){}
 class invalid.C: conflicting specializations of base 'invalid.I'	conflicting specializations of base c0	interface I<T>{}interface A:I<int>{}interface B:I<string>{}class C:A,B{}func main(){}
 class invalid.B: expected T, found nil	expected $p3$, found nil	class B<T>(v:T){constructor(tag:string){this.v=nil}}func main(){}

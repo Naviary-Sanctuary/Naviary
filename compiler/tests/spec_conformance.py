@@ -72,7 +72,7 @@ cases = [
     ("17.arithmetic", "", "print(3+2); print(5-2); print(3*2); print(6/2); print(7%3); print(2**3); print(-5)", "5\n3\n6\n3\n1\n8\n-5\n"),
     ("18.comparison", "", "print(1==1 && 1!=2 && 1<2 && 2>1 && 1<=1 && 2>=2)", "true\n"),
     ("19.logical", "", 'print(true || (panic("bad") == 0)); print(false && (1 / 0 == 0)); print(!true)', "true\nfalse\nfalse\n"),
-    ("20.bitwise", "", "print(5&3); print(5|3); print(5^3); print(~5); print(5<<2); print(20>>2); print(-1>>>63)", "1\n7\n6\n-6\n20\n5\n1\n"),
+    ("20.bitwise", "", "print(5&3); print(5|3); print(5^3); print(~5); print(5<<2); print(20>>2); print((-1>>>1)>0); const a:i32=-1; const b:i64=-1; print(a>>>31); print(b>>>63)", "1\n7\n6\n-6\n20\n5\ntrue\n1\n1\n"),
     ("21.assign", "", "let x=1; x=3; x+=2; x-=1; x*=2; x/=4; x%=3; x**=3; x&=15; x|=3; x^=1; x<<=2; x>>=1; print(x)", "20\n"),
     ("22.spread-array", "", "let a=[1,2]; let b=[...a,3]; print(b.length())", "3\n"),
     ("22.variadic", 'func first(...args:int)->int {args[0]}', "print(first(7,8))", "7\n"),

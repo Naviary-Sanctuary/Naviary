@@ -34,3 +34,4 @@ expected identifier, found "return"	expected name, found return	class Bird {func
 reserved variable name 'this'	reserved variable name this	class Bird {func note() {let this = 1}} func main() {}
 expected ')', found "??"	expected comma between parameters	class Bird(value: int??) {} func main() {}
 return outside a function	return outside a function	class Bird(wing: int) {constructor(x: int) {this.wing = x; return}} func main() {}
+Private member 'invalid.A.sound' is inaccessible	inaccessible method sound	class A{private func sound()->string{"A"}}class B:A{func test()->string{sound()}}func main(){}

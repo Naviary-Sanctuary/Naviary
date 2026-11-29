@@ -21,3 +21,12 @@ function main: int does not satisfy constraint invalid.I on T	type argument does
 function main: expected func(i8) -> i16, found func(i8) -> i8	expected F(i8,:i16), found F(i16,:i16)	func id<T>(x:T)->T{x}func main(){const f:func(i8)->i16=id}
 function main: expected i8, found int	integer literal out of range for i8	func id<T>(x:T)->T{x}func main(){const n:i8=id(150);print(n)}
 function main: expected 1 arguments, found 2	wrong argument count for id or no matching parameter list	func id<T>(x:T)->T{x}func main(){print(id(1,2))}
+function main: expected int, found string	expected int, found string	class B{static func id<T>(x:T)->T{x}}func main(){print(B::id<int>("wrong"))}
+function main: expected 1 type arguments, found 2	wrong number of type arguments for id	class B{static func id<T>(x:T)->T{x}}func main(){print(B::id<int,string>(3))}
+function main: expected 0 type arguments, found 1	id takes no type arguments	class B{static func id(x:int)->int{x}}func main(){print(B::id<int>(3))}
+function main: invalid static or instance access to 'id'	unknown static method id	class B{func id<T>(x:T)->T{x}}func main(){print(B::id<int>(3))}
+function main: invalid static or instance access to 'id'	unknown instance method id	class B{static func id<T>(x:T)->T{x}}func main(){print(B().id<int>(3))}
+expected expression, found ";"	expected call after type arguments	class B{static func id<T>(x:T)->T{x}}func main(){const g=B::id<int>;print(g(3))}
+expected expression, found ";"	expected call after type arguments	class B{func id<T>(x:T)->T{x}}func main(){const g=B().id<int>;print(g(3))}
+unknown type 'A'	unknown type A	class B<A>{static func id(x:A)->A{x}}func main(){print(1)}
+function main: int does not satisfy constraint	type argument does not satisfy its constraint	interface Named{func name()->string}class B{static func id<T:Named>(x:T)->T{x}}func main(){print(B::id<int>(3))}

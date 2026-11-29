@@ -57,7 +57,7 @@ jobs:
           "CLANG=$bin/clang.exe" >> $env:GITHUB_ENV
           "AR=$bin/llvm-ar.exe" >> $env:GITHUB_ENV
 
-      - name: Build and check the release compiler
+      - name: Build the release compiler
         id: build
         run: |
           set -euo pipefail
@@ -70,6 +70,18 @@ jobs:
             cli="$dir/release/naviary"
             python=python3
           fi
+          echo "NAVIARY_EXE=$cli" >> "$GITHUB_ENV"
+          echo "NAVIARY_PYTHON=$python" >> "$GITHUB_ENV"
+          rustc -vV
+          clang --version
+          go version
+
+      - name: Verify the release compiler
+        run: |
+          set -euo pipefail
+          dir=build/native-qualification
+          cli="$NAVIARY_EXE"
+          python="$NAVIARY_PYTHON"
           for pass in 1 2 3; do
             echo "Verification pass $pass"
             cargo test --release --locked --manifest-path compiler/Cargo.toml --target-dir "$dir"
@@ -82,14 +94,9 @@ jobs:
               sed "s/^/STANDALONE $pass /" "$report"
             fi
           done
-          echo "NAVIARY_EXE=$cli" >> "$GITHUB_ENV"
-          echo "NAVIARY_PYTHON=$python" >> "$GITHUB_ENV"
-          rustc -vV
-          clang --version
-          go version
 
       - name: Windows DLL lifecycle and self-hosted bootstrap
-        if: runner.os == 'Windows'
+        if: "!cancelled() && runner.os == 'Windows' && steps.build.outcome == 'success'"
         shell: pwsh
         run: |
           $compiler = (Resolve-Path $env:NAVIARY_EXE).Path
@@ -107,7 +114,7 @@ jobs:
           }
 
       - name: 32-bit Windows bootstrap and heap checks
-        if: matrix.host == 'windows-2025'
+        if: "!cancelled() && matrix.host == 'windows-2025' && steps.build.outcome == 'success'"
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -137,7 +144,15 @@ jobs:
             if ($name -eq 'compiler') {
               foreach ($pass in 1..3) {
                 Write-Output "PE32 bootstrap and DLL pass $pass"
+                & $env:NAVIARY_PYTHON compiler/tests/spec_conformance.py $compiler | ForEach-Object { "PE32 CLI $pass $_" }
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                $env:NAVIARY_BOOTSTRAP_REPORT = Join-Path $env:RUNNER_TEMP "naviary-pe32-probes-$pass.log"
                 & .\compiler\bootstrap\verify.cmd $compiler
+                $first = Join-Path $env:RUNNER_TEMP 'naviary-pe32-probes-1.log'
+                if ((Get-FileHash $first).Hash -ne (Get-FileHash $env:NAVIARY_BOOTSTRAP_REPORT).Hash) {
+                  throw "PE32 standalone conformance changed on pass $pass"
+                }
+                Get-Content -Encoding UTF8 $env:NAVIARY_BOOTSTRAP_REPORT | ForEach-Object { "PE32 STANDALONE $pass $_" }
                 & .\compiler\tests\windows_host.cmd $compiler
               }
               $env:NAVIARY_GC_VERBOSE = '1'
@@ -211,3 +226,17 @@ jobs:
           if failures:
               sys.exit("\n".join(failures))
           PYTHON
+
+      - name: Five-minute Go comparison service
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        env:
+          GOMAXPROCS: 2
+          GOGC: 100
+        run: |
+          set -euo pipefail
+          service=build/native-qualification/go-service
+          if [[ "$RUNNER_OS" == Windows ]]; then service+=.exe; fi
+          go build -o "$service" compiler/benches/graph/soak/main.go
+          for pass in 1 2 3; do
+            "$service" 300 100 16 | sed "s/^/GO SERVICE $pass /"
+          done

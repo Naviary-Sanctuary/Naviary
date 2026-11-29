@@ -637,8 +637,28 @@ impl Resolver {
             | ExprKind::Try(obj)
             | ExprKind::Unary(_, obj) => self.expr(obj, locals, types),
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
-                self.expr(a, locals, types)?;
-                self.expr(b, locals, types)
+                let mut pending = Vec::new();
+                for operand in [a, b] {
+                    let mut next = operand.as_mut();
+                    loop {
+                        match next {
+                            Expr {
+                                kind:
+                                    ExprKind::Binary(_, left, right) | ExprKind::Index(left, right),
+                                ..
+                            } => {
+                                pending.push(right.as_mut());
+                                next = left.as_mut();
+                            }
+                            leaf => {
+                                self.expr(leaf, locals, types)?;
+                                let Some(right) = pending.pop() else { break };
+                                next = right;
+                            }
+                        }
+                    }
+                }
+                Ok(())
             }
             ExprKind::Call(callee, args, values) | ExprKind::PipeCall(callee, args, values) => {
                 self.expr(callee, locals, types)?;

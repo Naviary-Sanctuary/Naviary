@@ -23,7 +23,8 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in unicode generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records; do
+for sample in unicode foreign generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records; do
+    printf 'Checking %s with both compilers\n' "$sample"
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
     (cd "$base" && "$work/stage3" < "$sample.navi") > "$work/$sample.c"
     "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
@@ -35,11 +36,16 @@ for sample in unicode generic_classes generic_functions field_initializers tasks
         continue
     fi
     case "$sample" in
-        unicode|generic_classes|generic_functions|field_initializers|tasks|enums|patterns|lambdas|interfaces|inheritance|classes|optionals|globals|defer|floats|results|collections|callbacks|records|tuples)
-            NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
-            NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
-            grep -Eq 'major=[1-9][0-9]*' "$work/seed-gc"
-            grep -Eq 'major=[1-9][0-9]*' "$work/bootstrap-gc"
+        unicode|foreign|generic_classes|generic_functions|field_initializers|tasks|enums|patterns|lambdas|interfaces|inheritance|classes|optionals|globals|defer|floats|results|collections|callbacks|records|tuples)
+            NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc" || { cat "$work/seed-gc" >&2; exit 1; }
+            NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc" || { cat "$work/bootstrap-gc" >&2; exit 1; }
+            for side in seed bootstrap; do
+                if ! grep -Eq 'major=[1-9][0-9]*' "$work/$side-gc"; then
+                    printf '%s failed to exercise a major collection with %s\n' "$sample" "$side" >&2
+                    cat "$work/$side-gc" >&2
+                    exit 1
+                fi
+            done
             ;;
         *)
             "$work/reference" > "$work/expected"
@@ -49,11 +55,16 @@ for sample in unicode generic_classes generic_functions field_initializers tasks
     if [ "$sample" = flock ]; then test "$(cat "$work/expected")" = "Flock total 42"; fi
     cmp "$work/expected" "$work/actual"
     case "$sample" in
-        generic_classes|generic_functions|field_initializers|tasks|enums|patterns|lambdas|callbacks|records|tuples|optionals|globals|defer)
-            NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
-            NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
-            grep -Eq 'minor=[1-9][0-9]*' "$work/seed-gc"
-            grep -Eq 'minor=[1-9][0-9]*' "$work/bootstrap-gc"
+        foreign|generic_classes|generic_functions|field_initializers|tasks|enums|patterns|lambdas|callbacks|records|tuples|optionals|globals|defer)
+            NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc" || { cat "$work/seed-gc" >&2; exit 1; }
+            NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc" || { cat "$work/bootstrap-gc" >&2; exit 1; }
+            for side in seed bootstrap; do
+                if ! grep -Eq 'minor=[1-9][0-9]*' "$work/$side-gc"; then
+                    printf '%s failed to exercise a minor collection with %s\n' "$sample" "$side" >&2
+                    cat "$work/$side-gc" >&2
+                    exit 1
+                fi
+            done
             cmp "$work/expected" "$work/actual"
             ;;
     esac
@@ -61,6 +72,7 @@ done
 
 "${NAVIARY_PYTHON:-python3}" "$base/check_diagnostics.py" "$seed_compiler" "$work/stage3" "$work"
 "${NAVIARY_PYTHON:-python3}" "$base/check_packages.py" "$seed_compiler" "$work/stage3" "$work/runtime"
+"${NAVIARY_PYTHON:-python3}" "$base/check_foreign.py" "$seed_compiler" "$work/stage3" "$work/runtime"
 
 for test in type name arity totality mutation range upper lower small_upper small_lower short_upper short_lower wide_upper wide_lower; do
     case "$test" in

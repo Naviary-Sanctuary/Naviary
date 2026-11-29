@@ -539,7 +539,11 @@ impl Checker<'_> {
         if method.is_static != static_method {
             return Err(format!("invalid static or instance access to '{name}'"));
         }
-        let mut vars = self.vars_for(&instantiated, &owner);
+        let mut vars = if static_method {
+            Vars::new()
+        } else {
+            self.vars_for(&instantiated, &owner)
+        };
         let mut signature = method
             .params
             .iter()

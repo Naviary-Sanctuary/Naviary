@@ -8,6 +8,8 @@ class Chick(name:string):Labelled,Counted {
 class Box<T>(mut value:T):Readable<T> {
     func read()->T {this.value}
     func choose<U>(item:U)->U {item}
+    func later()->func()->T {()=>read()}
+    func request()->Task<T> {async choose<T>(read())}
     func matches<U>(item:U)->bool {item is T}
 }
 class Family<T>(resident:T):Box<T[]>([resident]) {}
@@ -48,6 +50,8 @@ func main() {
     const accepts:func(Chick[])->bool=parent.matches
     print(accepts([young]))
     print(parent.choose<string>("nest"))
+    print(parent.later()()[0].name)
+    print(parent.request().await()[0].name)
     print(Cage(young).name())
     print(Nest(young).size())
     const c=Container<int>()

@@ -26,6 +26,7 @@ const checkingLoopWrites: bool[] = [false]
 const provisionalChecks: int[] = [0]
 const reachable: bool[] = [true]
 // Break and continue join different successors of the same loop.
+const loopSlot: int[] = [0]
 const loopBindings: string[][][] = []
 const continuedNil: bool[][] = []
 const exitedNil: bool[][] = []
@@ -123,6 +124,7 @@ const callableTypes: string[][] = []
 const functionEntries: string[][] = []
 const enclosing: string[] = [""]
 const nextSlot: int[] = [0]
+const referenceWrites: int[] = [0]
 const loops: int[] = [0]
 const code: string[] = []
 const lines: int[] = [0]
@@ -522,7 +524,8 @@ func header(owner: string, mode: string, supplied: string[]) -> string[] {
         if mode=="$receiver" {
             env=[""]
             const parent=compatible(supplied[1],supplied[0],"$base")
-            const vars=classVariables[supplied[1]] ?? noBindings
+            let vars=classVariables[supplied[1]] ?? noBindings
+            if sig[2]=="static" {vars=noBindings}
             const args=nominalViews[parent] ?? emptyRow
             let j=0
             while j<vars.length() && j+1<args.length() {env.append(vars[j][1]);env.append(args[j+1]);j+=1}
@@ -602,7 +605,7 @@ func header(owner: string, mode: string, supplied: string[]) -> string[] {
     else if mode == "secondary" {need("constructor"); name = "constructor"}
     else {need("func"); name = identifier()}
     typeVariables[0]=[]
-    if mode!="primary" && owner!="" {
+    if mode!="primary" && mode!="static" && owner!="" {
         const outer=classVariables[owner] ?? noBindings
         for variable in outer {typeVariables[0].append(variable)}
     }
@@ -689,6 +692,7 @@ func header(owner: string, mode: string, supplied: string[]) -> string[] {
         }
     }
     if mode != "primary" && mode != "secondary" && take("->") {sig[1] = readType("",emptyRow)}
+    if external && peek()=="\{" {sig[2]="exported"}
     return sig
 }
 func find(table: string[][], limit: int, name: string) -> string[] {
@@ -960,7 +964,8 @@ func declare(path: string) -> string {
                     let i=0
                     while !contract && i<tags.length() {annotations.append([symbol,tags[i]]);i+=1}
                 } else if path == "" && name == "main" {symbol = "main"}
-                if sig[2] == "native" || mode == "primary" && peek() == "\{" {
+                if sig[2]=="exported" && !published {panic("a C-callable function definition requires 'export extern func'")}
+                if sig[2] == "native" || sig[2]=="exported" || mode == "primary" && peek() == "\{" {
                     need("\{")
                     let depth = 1
                     while depth > 0 {
@@ -1447,6 +1452,7 @@ func typePart(t: string, variant: string) -> string {
 }
 func temporary(code: string, ty: string) -> string[] {
     if capturingTask[0] {taskWrite[0]=lines[0]}
+    if ty!="int" && ty!="bool" && ty!="i8" && ty!="i16" && ty!="i32" && ty!="i64" && ty!="f32" && ty!="f64" && ty!="float" {referenceWrites[0]+=1}
     const slot = "r[" + toString(nextSlot[0]) + "]"
     nextSlot[0] = nextSlot[0] + 1
     if ty == "f32" || ty == "f32?" {writeInstruction(slot + "=na_number_cast(" + code + ",-32);")}
@@ -2638,9 +2644,10 @@ func matchCovered(types:string[],input:MatchPattern[][])->bool {
     return true
 }
 
-func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
-        const start=cursor[0]
-    let t=consume()
+func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) -> string[] {
+    const start=cursor[0]
+    let t="this"
+    if !implicitMember {t=consume()}
         if t=="async" {
         const parent=capturingTask[0]
         const previous=taskWrite[0]
@@ -3482,7 +3489,13 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
                 if method.length()==0 || method[4]!="static" {panic("unknown static method "+member)}
                 if abstractMethods.contains(method[1]) {panic("direct call to abstract method "+member)}
                 if method[3]=="private" && enclosing[0]!=method[5] || method[3]=="protected" && compatible(method[5],enclosing[0],"ancestor")=="" {panic("inaccessible method "+member)}
-                if take("(") {return call(method[1],member,"","",hint,emptyRow)}
+                const explicit: string[]=[]
+                if peek()=="<" {
+                    if !genericFunctions.contains(method[1]) {panic(member+" takes no type arguments")}
+                    readType("$arguments",explicit)
+                }
+                if take("(") {return call(method[1],member,"","",hint,explicit)}
+                if explicit.length()>0 {panic("expected call after type arguments")}
                 let mode="$entry"
                 if hint!="" && hint.at(0)=="F" {mode="$fixed"}
                 return call(method[1],"$reference","",mode,hint,emptyRow)
@@ -3668,9 +3681,14 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
         if hint!="" && operandOnly && (token == "match" || token == "[" || token == "(" && tuples.length() != 0 && hint.at(0) == "(") {atomHint = ""}
     }
     if hint!="" && (hint.at(0)=="F" || hint.at(0)=="V") {atomHint=hint}
+    // Unqualified instance calls use the same capture, access and dispatch as this.method().
+    let implicitMember=false
+    if enclosing[0]!="" && (tokens[cursor[0]+1]=="(" || tokens[cursor[0]+1]=="<") && find(locals,active[0],"this").length()>0 {
+        implicitMember=find(methods,methods.length(),enclosing[0]+"."+token).length()>0 && find(locals,active[0],token).length()==0 && find(scope,scope.length(),current[0]+"."+token).length()==0
+    }
     let left=emptyRow
     if literalAt>=0 {left=["$literal","","pipeline literal","","",""];writeInstruction("")}
-    else {left=atom(discard && atomHint=="",atomHint,operandOnly)}
+    else {left=atom(discard && atomHint=="",atomHint,operandOnly,implicitMember)}
     let more = true
     while more {
         if inferred.length()>0 && left[0].contains("$L") {left[0]=compatible(left[0],left[0],"resolve")}
@@ -3746,8 +3764,9 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             if map {left[2] = "map index"}
             left[3] = container
             left[4] = index[1]
-        } else if peek() == "." || peek() == "?." {
-            const optional = consume() == "?."
+        } else if implicitMember || peek() == "." || peek() == "?." {
+            const optional = !implicitMember && consume() == "?."
+            implicitMember=false
             let method = ""
             if !optional && "0123456789".contains(peek().at(0)) {method = consume()}
             else {method = identifier()}
@@ -3820,6 +3839,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                     if !supplied && explicit.length()>0 {while explicit.length()<variables.length() {explicit.append("")}}
                     if take("(") {left = call(member[1],method,left[1],member[2],hint,explicit)}
                     else {
+                        if supplied {panic("expected call after type arguments")}
                         let mode=member[2]
                         if hint!="" && hint.at(0)=="F" {mode="$fixed"}
                         left=call(member[1],"$reference",left[1],mode,hint,explicit)
@@ -4299,7 +4319,7 @@ func emitReturn(slot: string) {
 }
 func conditional(resultType: string, value: string[]) -> bool {
     let condition: string[] = []
-    if peek() == "let" {condition = atom(false,"$pattern",false)}
+    if peek() == "let" {condition = atom(false,"$pattern",false,false)}
     else {condition = expression(1,false,"",false)}
     compatible("bool",condition[0],"")
     let guarded = emptyRow
@@ -4405,6 +4425,9 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
         }
         if take(";") {continue}
         if cursor[0] == explicitSuper[0] {cursor[0] = explicitSuper[1];continue}
+        const firstSlot = nextSlot[0]
+        const writes = referenceWrites[0]
+        let clearUntil = -1
         if prefix && missingCount[0]>0 {
             need("this")
             need(".")
@@ -4435,6 +4458,7 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
             const rhs = expression(1,false,"",false)
             const shape = find(tuples,tuples.length(),rhs[0])
             if shape.length() != names.length()*2+1 {panic("destructuring expects a tuple of "+toString(names.length())+" elements")}
+            clearUntil = nextSlot[0]
             let i = 0
             while i < names.length() {
                 const ty = shape[2*i+2]
@@ -4461,6 +4485,7 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
             }
             compatible(ty,init[0],"")
             if ty == "[]" || ty == "void" || ty == "nil" {panic("binding requires a concrete type")}
+            clearUntil = nextSlot[0]
             const storage = temporary(init[1],ty)
             bind(name,ty,storage[1],mode,start-bindings)
             if derivedAlias {locals[active[0]-1][4] = "derived"}
@@ -4554,6 +4579,8 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
             const savedSlots = nextSlot[0]
             const enclosingCheck = checkingLoopWrites[0]
             const level = loops[0]
+            const outerLoopSlot = loopSlot[0]
+            loopSlot[0] = savedSlots
             const entered = reachable[0]
             let subjects = noBindings
             let fixed = emptyRow
@@ -4620,7 +4647,7 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
                 const conditionScope = active[0]
                 if kind == "while" {
                     let condition: string[] = []
-                    if peek() == "let" {condition = atom(false,"$pattern",false)}
+                    if peek() == "let" {condition = atom(false,"$pattern",false,false)}
                     else {condition = expression(1,false,"",false)}
                     compatible("bool",condition[0],"")
                     writeInstruction("if(!"+condition[1]+".as.i)break;")
@@ -4674,6 +4701,7 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
                 nextSlot[0] = savedSlots
             }
             checkingLoopWrites[0] = enclosingCheck
+            loopSlot[0] = outerLoopSlot
             let i = 0
             while i < subjects.length() {
                 let after = normal[i]
@@ -4705,6 +4733,8 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
                 }
                 reachable[0] = false
             }
+            const first = loopSlot[0]
+            if nextSlot[0] > first {writeInstruction("memset(r+"+toString(first)+",0,"+toString(nextSlot[0]-first)+"*sizeof(*r));")}
             writeInstruction(control+";")
         } else {
             let hint = ""
@@ -4735,9 +4765,17 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
                 }
             }
         }
+        // Bindings keep their own slots. Initializer and statement temporaries end here.
+        if clearUntil < 0 {clearUntil = nextSlot[0]}
+        if clearUntil > firstSlot && writes != referenceWrites[0] {writeInstruction("memset(r+"+toString(firstSlot)+",0,"+toString(clearUntil-firstSlot)+"*sizeof(*r));")}
         take(";")
     }
     if enteredBlock && !reachable[0] && value.length() > 0 {value[0] = "$never";value[5] = ""}
+    let local = start
+    while local < active[0] {
+        writeInstruction(locals[local][2]+"=na_nil();")
+        local += 1
+    }
     active[0] = start
     writeInstruction("\}")
     return exits
@@ -4799,21 +4837,57 @@ func abiType(t: string) -> string {
     return ""
 }
 func foreign(sig: string[], spelling: string) {
-    let args = ""
-    let params = ""
-    let i = 3
-    while i < sig.length() {
-        if i > 3 {args = args + ","; params = params + ","}
-        const name = "p_"+(cNames[sig[i]] ?? sig[i])
-        params = params + abiType(sig[i+1])
-        if sig[i+1] == "string" {args = args+"na_string_cstr("+name+")"}
-        else if sig[i+1]=="f32" || sig[i+1]=="float" {args=args+name+".as.f"}
-        else {args=args+name+".as.i"}
-        i=i+2
+    const exported=sig[2]=="exported"
+    const symbol="foreign_"+sig[0]
+    let args=""
+    let params=""
+    let incoming=""
+    let i=3
+    while i<sig.length() {
+        if i>3 {args+=",";params+=","}
+        const ty=sig[i+1]
+        params+=abiType(ty)
+        if exported {
+            const index=toString((i-3)/2)
+            const value="a"+index
+            params+=" "+value
+            let box="na_int"
+            if ty=="string" {box="na_string_from_c"}
+            else if ty=="f32" || ty=="float" {box="na_float"}
+            else if ty=="bool" {box="na_bool"}
+            incoming+="roots["+index+"]="+box+"("+value+");"
+            args+="roots["+index+"]"
+        } else {
+            const name="p_"+(cNames[sig[i]] ?? sig[i])
+            if ty=="string" {args+="na_string_cstr("+name+")"}
+            else if ty=="f32" || ty=="float" {args+=name+".as.f"}
+            else {args+=name+".as.i"}
+        }
+        i+=2
     }
-    if params == "" {params = "void"}
-    const symbol = "foreign_" + sig[0]
-    print("extern " + abiType(sig[1]) + " " + symbol + "(" + params + ") __asm__(NA_LABEL(__USER_LABEL_PREFIX__) \"" + spelling + "\");")
+    if params=="" {params="void"}
+    let result=abiType(sig[1])
+    if exported && sig[1]=="string" {result="char *"}
+    const signature=result+" "+symbol+"("+params+")"
+    let visibility=""
+    if exported {visibility=" NA_EXPORT"}
+    print("extern "+signature+" __asm__(NA_LABEL(__USER_LABEL_PREFIX__) \""+spelling+"\")"+visibility+";")
+    if exported {
+        const count=(sig.length()-3)/2
+        const slot="roots["+toString(count)+"]"
+        print(signature+"\{\n#ifdef NAVIARY_LIBRARY\nNA_LIBRARY_ENTER();\n#endif")
+        print("NaValue roots["+toString(count+1)+"]=\{0\};NaFrame frame;na_enter(&frame,roots,"+toString(count+1)+",NULL);")
+        print(incoming+slot+"=f_"+sig[0]+"("+args+");")
+        if sig[1]=="string" {print("char *returned=na_string_copy_c("+slot+");")}
+        else if sig[1]!="void" {
+            let field=".as.i"
+            if sig[1]=="f32" || sig[1]=="float" {field=".as.f"}
+            print(result+" returned="+slot+field+";")
+        }
+        print("na_leave(&frame);\n#ifdef NAVIARY_LIBRARY\nNA_LIBRARY_LEAVE();\n#endif")
+        if sig[1]!="void" {print("return returned;")}
+        print("\}");return
+    }
     const expr=symbol+"("+args+")"
     if sig[1] == "bool" {print("return na_bool("+expr+");")}
     else if sig[1] == "f32" || sig[1] == "float" {print("return na_float("+expr+");")}
@@ -4829,6 +4903,7 @@ func emit() {
     let bodyClasses: string[] = []
     let spellings: string[] = []
     const foreignNames:Map<string,string>=Map()
+    const foreignDefinitions:Set<string>=Set()
     let declaration = 0
     let entry = -1
     const order: int[] = []
@@ -5086,7 +5161,8 @@ func emit() {
                 if inherited.length()>0 {
                     if inherited[3]=="private" || visibility=="private" || inherited[3]=="public" && visibility!="public" {panic("method conflicts with inherited visibility "+name)}
                     const signature=[classTemplates[owner] ?? owner,inherited[5],""]
-                    let typeIndex=(classVariables[owner] ?? noBindings).length()
+                    let typeIndex=0
+                    if mode!="static" {typeIndex=(classVariables[owner] ?? noBindings).length()}
                     while typeIndex<typeVariables[0].length() {signature.append(typeVariables[0][typeIndex][1]);typeIndex+=1}
                     const base=header(inherited[1],"$receiver",signature)
                     if base.length()!=sig.length() || base[1]!=sig[1] || inherited[4]!=mode {panic("incompatible override "+name)}
@@ -5145,7 +5221,7 @@ func emit() {
                     declaredBounds[variable[1]]=bounds
                 }
             }
-            if sig[2]=="extern" {
+            if sig[2]=="extern" || sig[2]=="exported" {
                 let ascii=true
                 let pos=0
                 while pos<name.length() {
@@ -5157,7 +5233,8 @@ func emit() {
                 let signature=sig[1]+"("
                 pos=4
                 while pos<sig.length() {signature+=sig[pos]+",";pos+=2}
-                if foreignNames.contains(name) && (foreignNames[name] ?? "")!=signature {panic("conflicting C declarations for '"+name+"'")}
+                if foreignNames.contains(name) && (foreignNames[name] ?? "")!=signature || sig[2]=="exported" && foreignDefinitions.contains(name) {panic("conflicting C declarations for '"+name+"'")}
+                if sig[2]=="exported" {foreignDefinitions.add(name)}
                 foreignNames[name]=signature
             }
             functions.append(sig)
@@ -5381,6 +5458,7 @@ func emit() {
         }
         print("\};")
     }
+    let libraryOnly=false
     const implicit = entry < 0
     const namedMain = find(scope,scope.length(),"m0.main")
     if implicit {
@@ -5463,7 +5541,8 @@ func emit() {
                 if startup[n][0] < startup[n][1] {hasStartup = true;break}
                 n += 1
             }
-            if hasStartup {
+            libraryOnly=implicit && !hasStartup && foreignDefinitions.length()>0
+            if hasStartup || libraryOnly {
                 if implicit && namedMain[1] != "main" {panic("duplicate declaration main")}
                 // The entry statements and the explicit main body form one lexical scope.
                 if !implicit {
@@ -5505,13 +5584,19 @@ func emit() {
             } else if implicit {panic("invalid entry point")}
             prepared=true
         }
-        if finishing[0] {print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdin),_O_BINARY);\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")}
-        n = 0
-        while n < globalOrder.length() {
-            if finishing[0] {print("na_global_"+globals[globalOrder[n]][0]+"();")}
-            n += 1
+        if finishing[0] {
+            let init=""
+            for index in globalOrder {init+="na_global_"+globals[index][0]+"();"}
+            if foreignDefinitions.length()>0 {
+                if libraryOnly {print("#ifndef NAVIARY_LIBRARY\n#error A program with only C exports must be linked as a Naviary library\n#endif")}
+                print("#ifdef NAVIARY_LIBRARY\n#define NA_LIBRARY_ROOTS g\n#define NA_LIBRARY_GLOBAL_STATE na_global_state")
+                print("#define NA_LIBRARY_ROOT_COUNT "+toString(globals.length()))
+                print("#define NA_LIBRARY_INITIALIZE() do \{"+init+"\} while (0)\n#include \"naviary.h\"\n#else\n#define NA_EXPORT")
+            }
+            print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdin),_O_BINARY);\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")
+            print(init+"NaValue status=f_main();na_leave(&global);na_shutdown();return status.tag==NA_INT?(int)status.as.i:0;\}")
+            if foreignDefinitions.length()>0 {print("#endif")}
         }
-        if finishing[0] {print("NaValue status=f_main();na_leave(&global);na_shutdown();return status.tag==NA_INT?(int)status.as.i:0;\}")}
         let f=0
         while f<functions.length() {
             const sig=functions[f]
@@ -5549,7 +5634,10 @@ func emit() {
             cursor[0]=bodyTokens[f]
             f=f+1
             if abstractMethods.contains(sig[0]) {continue}
-            if finishing[0] {print(cSignature(sig)+"\{")}
+            if finishing[0] {
+                if sig[2]=="exported" {foreign(sig,spelling)}
+                print(cSignature(sig)+"\{")
+            }
             if sig[2]=="extern" {if finishing[0] {foreign(sig,spelling)}}
             else {
                 active[0]=0
@@ -6027,7 +6115,7 @@ func main() {
     let platform = numbers[3]
     if intIs32[0] {platform = numbers[2]}
     numbers.append(["int",platform[1],platform[2],platform[3],platform[4],"intptr_t"])
-    print("#include \"naviary.h\"")
+    print("#ifdef NAVIARY_LIBRARY\n#define _POSIX_C_SOURCE 200809L\n#endif\n#include \"naviary.h\"")
     print("static __attribute__((unused)) NaValue na_parameter_cast(NaValue,NaValue,NaValue,bool);")
     print("#include <stdio.h>")
     print("#ifdef _WIN32\n#include <io.h>\n#include <fcntl.h>\n#endif")
@@ -6065,6 +6153,7 @@ func main() {
     print("extern const size_t na_record_shape_count;extern const unsigned char *const na_record_tests[];")
     print("static NaValue g["+toString(globals.length()+1)+"];")
     if globals.length()>0 {print("static unsigned char na_global_state["+toString(globals.length())+"];")}
+    else {print("#if defined(NAVIARY_LIBRARY) && defined(_WIN32)\nstatic unsigned char na_global_state[1];\n#endif")}
     cursor[0]=0
     emit()
 }

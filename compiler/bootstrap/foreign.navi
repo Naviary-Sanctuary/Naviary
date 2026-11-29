@@ -1,0 +1,28 @@
+extern func abs(x:i32)->i32
+class Flock(mut total:i32,mut label:string){}
+const flock=Flock(0,"")
+
+export extern func bird_count(step:i32)->i32 {
+    flock.total+=step
+    flock.total
+}
+export extern func bird_label(first:string,second:string)->string {
+    flock.label=first+second
+    for i in 0..200 {const pressure="wing"+toString(i)}
+    flock.label
+}
+export extern func bird_root()->string {flock.label}
+export extern func bird_embedded()->string {"x\0y"}
+export extern func bird_float(n:f32)->f64 {n+0.5}
+export extern func bird_match(n:i64,small:i8)->bool {n==small}
+export extern func bird_clear() {flock.label=""}
+
+func main(){
+    print(bird_count(abs(-2)))
+    const label:func(string,string)->string=bird_label
+    print(label("새","둥지"))
+    print((async bird_match(4,4)).await())
+    print(bird_float(2.0))
+    bird_clear()
+    print(bird_root().length())
+}

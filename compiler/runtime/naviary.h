@@ -100,3 +100,65 @@ NaValue na_binary(const char *op, NaValue left, NaValue right);
 bool na_equal(NaValue left, NaValue right);
 NaValue na_builtin(const char *name, const NaValue *args, size_t argc);
 #endif
+
+/* A generated library includes this header again after declaring its program globals.
+   The lock and root frame belong to that library, including when several are loaded. */
+#if defined(NA_LIBRARY_ROOTS) && !defined(NA_LIBRARY_STATE_DEFINED)
+#define NA_LIBRARY_STATE_DEFINED
+#include <stdlib.h>
+#include <string.h>
+static NaFrame na_embedding_globals;
+#ifdef _WIN32
+#include <windows.h>
+#define NA_EXPORT __attribute__((dllexport))
+static SRWLOCK na_embedding_lock = SRWLOCK_INIT;
+static _Thread_local unsigned na_embedding_depth;
+static HMODULE na_embedding_module;
+static void na_embedding_start(void) {
+    if (!na_embedding_depth++) AcquireSRWLockExclusive(&na_embedding_lock);
+    if (na_embedding_module) return;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&na_embedding_globals, &na_embedding_module)) abort();
+    na_init();
+    na_enter(&na_embedding_globals, NA_LIBRARY_ROOTS, NA_LIBRARY_ROOT_COUNT, NULL);
+    NA_LIBRARY_INITIALIZE();
+}
+#define NA_LIBRARY_ENTER() na_embedding_start()
+#define NA_LIBRARY_LEAVE() do { if (!--na_embedding_depth) ReleaseSRWLockExclusive(&na_embedding_lock); } while (0)
+NA_EXPORT bool na_library_shutdown(void) {
+    if (na_embedding_depth) return false;
+    AcquireSRWLockExclusive(&na_embedding_lock);
+    HMODULE module = na_embedding_module;
+    if (module) {
+        na_leave(&na_embedding_globals);
+        na_shutdown();
+        memset(NA_LIBRARY_ROOTS, 0, sizeof NA_LIBRARY_ROOTS);
+        memset(NA_LIBRARY_GLOBAL_STATE, 0, sizeof NA_LIBRARY_GLOBAL_STATE);
+        na_embedding_module = NULL;
+    }
+    ReleaseSRWLockExclusive(&na_embedding_lock);
+    if (module) FreeLibrary(module);
+    return true;
+}
+#else
+#include <pthread.h>
+#define NA_EXPORT __attribute__((visibility("default")))
+static pthread_mutex_t na_embedding_lock;
+#define NA_LIBRARY_ENTER() pthread_mutex_lock(&na_embedding_lock)
+#define NA_LIBRARY_LEAVE() pthread_mutex_unlock(&na_embedding_lock)
+__attribute__((constructor)) static void na_embedding_start(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&na_embedding_lock, &attr);
+    pthread_mutexattr_destroy(&attr);
+    na_init();
+    na_enter(&na_embedding_globals, NA_LIBRARY_ROOTS, NA_LIBRARY_ROOT_COUNT, NULL);
+    NA_LIBRARY_INITIALIZE();
+}
+__attribute__((destructor)) static void na_embedding_stop(void) {
+    na_leave(&na_embedding_globals);
+    na_shutdown();
+    pthread_mutex_destroy(&na_embedding_lock);
+}
+#endif
+#endif

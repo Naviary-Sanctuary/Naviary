@@ -188,19 +188,16 @@ impl Native {
                 .program
                 .push_str("static NaValue parameter_cast(NaValue,NaValue,NaValue,bool);\n");
         }
+        // Globals stay registered while native calls execute, including their lazy initialization.
+        let init = (0..ast.constants.len())
+            .map(|i| format!("global{i}(na_nil(),NULL);"))
+            .collect::<String>();
         if !ast.foreign.is_empty() {
             native
                 .program
                 .push_str("#define NA_LABEL_IMPL(x) #x\n#define NA_LABEL(x) NA_LABEL_IMPL(x)\n");
             if ast.library {
-                native.program.push_str(
-                    "#ifdef _WIN32\n#include <windows.h>\n#define NA_EXPORT __attribute__((dllexport))\n\
-                     static SRWLOCK na_embedding_lock=SRWLOCK_INIT;\n\
-                     static _Thread_local unsigned na_embedding_depth;\n\
-                     static HMODULE na_embedding_module;\nstatic void na_embedding_start(void);\n\
-                     #else\n#include <pthread.h>\n#define NA_EXPORT __attribute__((visibility(\"default\")))\n\
-                     static pthread_mutex_t na_embedding_lock;\n#endif\n",
-                );
+                writeln!(native.program, "#define NA_LIBRARY_ROOTS globals\n#define NA_LIBRARY_GLOBAL_STATE initialized\n#define NA_LIBRARY_ROOT_COUNT {}\n#define NA_LIBRARY_INITIALIZE() do {{ {init} }} while (0)\n#include \"naviary.h\"", ast.constants.len()).unwrap();
             }
         }
         let annotations: Vec<_> = ast
@@ -275,52 +272,11 @@ impl Native {
             writeln!(frame.code,"initialized[{i}]=2; }}\nstatus=globals[{i}]; goto returning;").unwrap();
             frame.emit(&format!("global{i}"),&mut native);
         });
-        // Globals stay registered while native calls execute, including their lazy initialization.
-        let init = (0..ast.constants.len())
-            .map(|i| format!("global{i}(na_nil(),NULL);"))
-            .collect::<String>();
         let streams = "\n#ifdef _WIN32\n_setmode(_fileno(stdin),_O_BINARY);\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\n";
-        if ast.library {
-            let count = ast.constants.len();
-            writeln!(native.program, r#"static NaFrame na_embedding_globals;
-#ifdef _WIN32
-static void na_embedding_start(void) {{
-    if (!na_embedding_depth++) AcquireSRWLockExclusive(&na_embedding_lock);
-    if (na_embedding_module) return;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,(LPCWSTR)&na_embedding_globals,&na_embedding_module)) abort();
-    na_init();
-    na_enter(&na_embedding_globals,globals,{count},NULL);
-    {init}
-}}
-NA_EXPORT bool na_library_shutdown(void) {{
-    if (na_embedding_depth) return false;
-    AcquireSRWLockExclusive(&na_embedding_lock);
-    HMODULE module=na_embedding_module;
-    if (module) {{
-        na_leave(&na_embedding_globals);
-        na_shutdown();
-        memset(globals,0,sizeof globals);
-        memset(initialized,0,sizeof initialized);
-        na_embedding_module=NULL;
-    }}
-    ReleaseSRWLockExclusive(&na_embedding_lock);
-    if (module) FreeLibrary(module);
-    return true;
-}}
-#else
-__attribute__((constructor)) static void na_embedding_start(void) {{
-    pthread_mutexattr_t attr; pthread_mutexattr_init(&attr); pthread_mutexattr_settype(&attr,PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(&na_embedding_lock,&attr); pthread_mutexattr_destroy(&attr);
-    na_init(); na_enter(&na_embedding_globals,globals,{count},NULL); {init}
-}}
-__attribute__((destructor)) static void na_embedding_stop(void) {{
-    na_leave(&na_embedding_globals); na_shutdown(); pthread_mutex_destroy(&na_embedding_lock);
-}}
-#endif"#).unwrap();
-        } else if ast.test_entries.is_empty() {
+        if !ast.library && ast.test_entries.is_empty() {
             let main = symbols.functions["main"];
             writeln!(native.program,"int main(void) {{{streams}na_init(); NaFrame frame; na_enter(&frame,globals,{},NULL); {init} NaValue status=fn{main}(na_nil(),NULL); na_leave(&frame); na_shutdown(); return status.tag==NA_INT ? (int)status.as.i : 0; }}",ast.constants.len()).unwrap();
-        } else {
+        } else if !ast.library {
             writeln!(native.program,"int main(int argc, char **argv) {{{streams}if(argc!=2) return 2; na_init(); NaFrame frame; na_enter(&frame,globals,{},NULL); {init} NaValue status=na_int(2);",ast.constants.len()).unwrap();
             ast.test_entries.iter().enumerate().for_each(|(i, name)| {
                 writeln!(
@@ -390,6 +346,7 @@ struct Frame<'a> {
     root_count: usize,
     max_roots: usize,
     scalar_count: usize,
+    max_scalars: usize,
     max_arguments: usize,
     argument_words: usize,
     narrow_sites: usize,
@@ -412,6 +369,7 @@ impl<'a> Frame<'a> {
             root_count: 0,
             max_roots: 0,
             scalar_count: 0,
+            max_scalars: 0,
             max_arguments: 0,
             argument_words: 0,
             narrow_sites: 0,
@@ -437,17 +395,30 @@ impl<'a> Frame<'a> {
         } else {
             let index = self.scalar_count;
             self.scalar_count += 1;
+            self.max_scalars = self.max_scalars.max(self.scalar_count);
             Slot::Scalar(index)
         };
         writeln!(self.code, "{slot}={value};").unwrap();
         slot
     }
 
-    /// End a temporary lifetime, carrying its result into the enclosing scope.
-    fn release(&mut self, base: usize, value: Option<Slot>) -> Option<Slot> {
+    /// Reuse temporary root and scalar slots once only the block or statement result survives.
+    fn release(
+        &mut self,
+        (base, scalar_base): (usize, usize),
+        value: Option<Slot>,
+    ) -> Option<Slot> {
         let end = self.root_count;
         self.root_count = base;
+        self.scalar_count = scalar_base;
         let result = match value {
+            Some(Slot::Scalar(i)) if i >= scalar_base => {
+                if i != scalar_base {
+                    writeln!(self.code, "scalars[{scalar_base}]=scalars[{i}];").unwrap();
+                }
+                self.scalar_count += 1;
+                Some(Slot::Scalar(scalar_base))
+            }
             Some(Slot::Root(i) | Slot::CachedRoot { root: i, .. }) if i >= base => {
                 if i != base {
                     writeln!(self.code, "roots[{base}]=roots[{i}];").unwrap();
@@ -485,7 +456,7 @@ impl<'a> Frame<'a> {
             .for_each(|w| write!(native.metadata, "{w}ull,").unwrap());
         native.metadata.push_str("};\n");
         // Scalar addresses never escape to the collector, so LLVM can promote them into registers.
-        let scalars = self.scalar_count;
+        let scalars = self.max_scalars;
         let cleanup = if self.deferred {
             format!(
                 "roots[{saved}]=status; if(deferred->tag!=NA_NIL) {{ for(int64_t j=na_length(*deferred).as.i; j>0; --j) na_invoke(na_index(*deferred,na_int(j-1)),NULL); }} status=roots[{saved}];",
@@ -714,12 +685,12 @@ impl<'a> Frame<'a> {
     }
 
     fn block(&mut self, block: &[Stmt], return_value: bool) -> Option<Slot> {
-        let base = self.root_count;
+        let base = (self.root_count, self.scalar_count);
         let outer = self.locals.clone();
         let outer_cells = self.cells.clone();
         let mut result = None;
         for (i, stmt) in block.iter().enumerate() {
-            let start = self.root_count;
+            let start = (self.root_count, self.scalar_count);
             let live = match stmt {
                 Stmt::Defer(cleanup) => {
                     self.deferred = true;
@@ -742,7 +713,7 @@ impl<'a> Frame<'a> {
                             .or_else(|| binding.value.as_ref().map(|e| self.syms.ir.ty(e)))
                             .is_some_and(Type::contains_reference);
                         match initial {
-                            Some(slot @ Slot::Root(i)) if root && i >= start => slot,
+                            Some(slot @ Slot::Root(i)) if root && i >= start.0 => slot,
                             _ => self.store(
                                 initial.map_or_else(|| "na_nil()".into(), |v| v.to_string()),
                                 root,
@@ -767,7 +738,7 @@ impl<'a> Frame<'a> {
                 Stmt::Break | Stmt::Continue => {
                     let (label, base) = self.loop_scope.expect("checked loop control");
                     let active = self.root_count;
-                    self.release(base, None);
+                    self.release((base, self.scalar_count), None);
                     self.root_count = active;
                     let target = if matches!(stmt, Stmt::Break) {
                         "loop_end"
@@ -904,49 +875,64 @@ impl<'a> Frame<'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> Slot {
-        let slot = self.emit_value(e);
-        if let Some(width) = self
-            .syms
-            .ir
-            .intermediate_widths
-            .get(&(e as *const _ as usize))
+        // Every binary operand on the left spine begins at the same root count.
+        // Emitting from the innermost operand preserves the short-circuit branches.
+        let start = self.root_count;
+        let mut first = e;
+        let mut parents = Vec::new();
+        while let ExprKind::Binary(_, left, _) = &first.kind
+            && matches!(left.kind, ExprKind::Binary(..))
         {
-            writeln!(
-                self.code,
-                "{slot}=na_number_cast({slot},{});",
-                width.native_width()
-            )
-            .unwrap();
+            parents.push(first);
+            first = left;
         }
-        let ty = self.syms.ir.ty(e);
-        let number = match ty {
-            Type::Optional(t) => t.numeric(),
-            other => other.numeric(),
-        };
-        if let Some(number) = number
-            && number != Numeric::Signed(64)
-        {
-            self.narrow_sites += usize::from(matches!(number, Numeric::Signed(_)));
-            if let Numeric::Signed(bits) = number
-                && !(self.loop_scope.is_some() && self.loop_operands < 32)
+        let mut previous = None;
+        for e in std::iter::once(first).chain(parents.into_iter().rev()) {
+            let slot = self.emit_value(e, previous.map(|left| (left, start)));
+            if let Some(width) = self
+                .syms
+                .ir
+                .intermediate_widths
+                .get(&(e as *const _ as usize))
             {
-                writeln!(self.code, "NA_FRAME_INTEGER({slot},{bits});").unwrap();
-            } else {
-                if matches!(number, Numeric::Signed(_)) && self.loop_scope.is_some() {
-                    self.loop_operands += 1;
-                }
                 writeln!(
                     self.code,
                     "{slot}=na_number_cast({slot},{});",
-                    number.native_width()
+                    width.native_width()
                 )
                 .unwrap();
             }
+            let ty = self.syms.ir.ty(e);
+            let number = match ty {
+                Type::Optional(t) => t.numeric(),
+                other => other.numeric(),
+            };
+            if let Some(number) = number
+                && number != Numeric::Signed(64)
+            {
+                self.narrow_sites += usize::from(matches!(number, Numeric::Signed(_)));
+                if let Numeric::Signed(bits) = number
+                    && !(self.loop_scope.is_some() && self.loop_operands < 32)
+                {
+                    writeln!(self.code, "NA_FRAME_INTEGER({slot},{bits});").unwrap();
+                } else {
+                    if matches!(number, Numeric::Signed(_)) && self.loop_scope.is_some() {
+                        self.loop_operands += 1;
+                    }
+                    writeln!(
+                        self.code,
+                        "{slot}=na_number_cast({slot},{});",
+                        number.native_width()
+                    )
+                    .unwrap();
+                }
+            }
+            previous = Some(slot);
         }
-        slot
+        previous.unwrap()
     }
 
-    fn emit_value(&mut self, e: &Expr) -> Slot {
+    fn emit_value(&mut self, e: &Expr, left: Option<(Slot, usize)>) -> Slot {
         let ty = self.syms.ir.ty(e);
         let root = ty.contains_reference();
         let (e, launching) = match &e.kind {
@@ -1081,7 +1067,7 @@ impl<'a> Frame<'a> {
             {
                 let array = self.store("na_array(NULL,0)".into(), true);
                 for item in items {
-                    let start = self.root_count;
+                    let start = (self.root_count, self.scalar_count);
                     let v = self.expr(item);
                     let op = if matches!(item.kind, ExprKind::Spread(_)) {
                         "na_extend"
@@ -1343,8 +1329,13 @@ impl<'a> Frame<'a> {
                 return v;
             }
             ExprKind::Binary(op, l, r) => {
-                let start = self.root_count;
-                let a = self.expr(l);
+                let (a, start) = match left {
+                    Some(previous) => previous,
+                    None => {
+                        let start = self.root_count;
+                        (self.expr(l), start)
+                    }
+                };
                 if matches!(op.as_str(), "&&" | "||" | "??") {
                     let v = match a {
                         Slot::Root(i) if root && i >= start => a,
@@ -1356,7 +1347,7 @@ impl<'a> Frame<'a> {
                         _ => format!("{a}.tag==NA_NIL"),
                     };
                     writeln!(self.code, "if({guard}) {{").unwrap();
-                    let branch = self.root_count;
+                    let branch = (self.root_count, self.scalar_count);
                     let b = self.expr(r);
                     writeln!(self.code, "{v}={b};").unwrap();
                     self.release(branch, None);
@@ -1599,7 +1590,7 @@ impl<'a> Frame<'a> {
             ExprKind::If(cond, yes, no) => {
                 let dest = self.store("na_nil()".into(), root);
                 let v = self.expr(cond);
-                let branch = self.root_count;
+                let branch = (self.root_count, self.scalar_count);
                 writeln!(self.code, "if({v}.as.i) {{").unwrap();
                 if let Some(v) = self.block(yes, true) {
                     writeln!(self.code, "{dest}={v};").unwrap();
