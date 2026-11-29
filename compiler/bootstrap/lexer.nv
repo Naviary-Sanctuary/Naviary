@@ -4,6 +4,8 @@ extern func getchar() -> i32
 const glyphs: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\{|\}~"
 export const tokens: string[] = []
 
+export const tokenLines: int[] = []
+
 export func lex(path: string) {
     let source = ""
     if path != "" {
@@ -16,7 +18,14 @@ export func lex(path: string) {
     let escaped = false
     let comment = false
     let name = false
+    let line = 1
+    let tokenLine = 1
+    let depth = 0
+    const braces: int[] = []
     while true {
+        // Record each token's ending line before scanning the next source character.
+        while tokenLines.length() < tokens.length() {tokenLines.append(tokenLine)}
+        tokenLine = line
         let ch = ""
         if path == "" {
             const c = getchar()
@@ -30,6 +39,7 @@ export func lex(path: string) {
             i = i + 1
             if !glyphs.contains(ch) && ch != "\t" && ch != "\n" && ch != "\r" {panic("bootstrap sources must be ASCII")}
         }
+        if ch == "\n" {line = line + 1}
         if quoted {
             if ch == "" || !glyphs.contains(ch) {panic("invalid string literal in bootstrap input")}
             if escaped {
@@ -38,10 +48,26 @@ export func lex(path: string) {
                 word = word + ch
                 escaped = false
             } else if ch == "\\" {escaped = true}
-            else if ch == "\{" {panic("bootstrap strings require escaped braces")}
+            else if ch == "\{" {
+                if braces[depth-1] < 0 {tokens.append("(")}
+                braces[depth-1] = 0
+                tokens.append(word+"\"")
+                tokens.append("+")
+                tokens.append("$text")
+                tokens.append("(")
+                word = ""
+                name = false
+                quoted = false
+            }
             else {
                 word = word + ch
-                if ch == "\"" {tokens.append(word); word = ""; quoted = false}
+                if ch == "\"" {
+                    tokens.append(word)
+                    if braces[depth-1] >= 0 {tokens.append(")")}
+                    depth = depth - 1
+                    word = ""
+                    quoted = false
+                }
             }
             continue
         }
@@ -53,7 +79,10 @@ export func lex(path: string) {
         if word != "" {
             if ch != "" && name && letters.contains(ch) {word = word + ch; continue}
             if word == "/" && ch == "/" {word = ""; comment = true; continue}
-            if (word == "-" || word == "=") && ch == ">" || word == "&" && ch == "&" || word == "|" && ch == "|" || (word == "!" || word == "=" || word == "<" || word == ">") && ch == "=" {
+            const comparison = ch == "=" && ("!=<>+-*/%".contains(word) && word.length() == 1)
+            const arrow = ch == ">" && (word == "-" || word == "=")
+            const doubled = word == ch && ("&|:?".contains(word) && word.length() == 1)
+            if comparison || arrow || doubled {
                 tokens.append(word + ch)
                 word = ""
                 continue
@@ -62,11 +91,29 @@ export func lex(path: string) {
             word = ""
         }
         if ch == "" {break}
+        if depth > 0 && braces[depth-1] >= 0 {
+            if ch == "\}" && braces[depth-1] == 0 {
+                tokens.append(")")
+                tokens.append("+")
+                word = "\""
+                quoted = true
+                name = false
+                continue
+            }
+            if ch == "\{" {braces[depth-1] = braces[depth-1] + 1}
+            if ch == "\}" {braces[depth-1] = braces[depth-1] - 1}
+        }
         if ch != " " && ch != "\t" && ch != "\r" && ch != "\n" {
             word = ch
             name = letters.contains(ch)
             quoted = ch == "\""
+            if quoted {
+                if depth < braces.length() {braces[depth] = -1} else {braces.append(-1)}
+                depth = depth + 1
+            }
         }
     }
+    if depth > 0 {panic("unterminated string interpolation")}
     tokens.append("$end")
+    while tokenLines.length() < tokens.length() {tokenLines.append(line)}
 }

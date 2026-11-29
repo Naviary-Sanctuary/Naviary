@@ -273,6 +273,14 @@ fn shadow_stack_reuses_dead_roots_and_keeps_outer_values_across_loop_exits() {
         let program = format!(
             r#"
 class Bird(label: string) {{}}
+extern func bench_collect()
+func force() -> int {{
+    bench_collect()
+    for i in 0..96 {{ Bird("replacement") }}
+    bench_collect()
+    0
+}}
+func first(value: Bird, ignored: int) -> string {{ value.label }}
 func main() {{
     const anchor = Bird("Rio")
     {}
@@ -295,6 +303,15 @@ func main() {{
         }} {{ panic("unexpected iteration") }}
         visits += outer.label.length()
     }}
+    let current = Bird("before")
+    const remembered = current
+    current = Bird("after")
+    print(first(remembered, force()))
+    print(first({{
+        const unused = Bird("padding")
+        const fromInner = Bird("returned")
+        fromInner
+    }}, force()))
     print("{{anchor.label}} {{total}} {{visits}} {{entered}}")
 }}
 "#,
@@ -308,6 +325,8 @@ func main() {{
     let run = Command::new(env!("CARGO_BIN_EXE_naviary"))
         .arg("run")
         .arg(&path)
+        .arg("--link")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/graph/metrics.c"))
         .env("NAVIARY_GC_THRESHOLD", "1")
         .output()
         .unwrap();
@@ -316,7 +335,7 @@ func main() {{
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(run.stdout, b"Rio 32 5 3\n");
+    assert_eq!(run.stdout, b"before\nreturned\nRio 32 5 3\n");
 }
 
 #[test]

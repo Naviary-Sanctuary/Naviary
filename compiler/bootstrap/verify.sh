@@ -23,16 +23,39 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in flock width; do
+for sample in flock width classes; do
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
-    "$work/reference" > "$work/expected"
+    if [ "$sample" = classes ]; then
+        NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
+        grep -Eq 'major=[1-9][0-9]*' "$work/seed-gc"
+    else
+        "$work/reference" > "$work/expected"
+    fi
     if [ "$sample" = flock ]; then test "$(cat "$work/expected")" = "Flock total 42"; fi
     "$work/stage3" < "$base/$sample.navi" > "$work/$sample.c"
     "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
         "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/$sample"
-    "$work/$sample" > "$work/actual"
+    if [ "$sample" = classes ]; then
+        NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
+        grep -Eq 'major=[1-9][0-9]*' "$work/bootstrap-gc"
+    else
+        "$work/$sample" > "$work/actual"
+    fi
     cmp "$work/expected" "$work/actual"
 done
+
+while IFS= read -r source; do
+    printf '%s\n' "$source" > "$work/class-error.navi"
+    if "$seed_compiler" check "$work/class-error.navi" >/dev/null 2>&1; then
+        echo "seed accepted invalid program $source" >&2
+        exit 1
+    fi
+    if "$work/stage3" < "$work/class-error.navi" >/dev/null 2> "$work/error"; then
+        echo "bootstrap accepted invalid program $source" >&2
+        exit 1
+    fi
+    grep -Fq 'Naviary panic:' "$work/error"
+done < "$base/class-errors.txt"
 
 for test in type name arity totality mutation range upper lower small_upper small_lower short_upper short_lower wide_upper wide_lower; do
     case "$test" in
@@ -71,10 +94,11 @@ for source in 'func main() { print(2147483648) }' 'func value(n: int) -> i32 {n}
     "$work/stage3" < "$work/target.navi" > /dev/null 2>&1 || stage_status=$?
     test "$seed_status" -eq "$stage_status"
 done
-echo "Stages 1, 2 and 3 produced identical C and native binaries. Both native samples matched the seed compiler. Both compilers rejected fourteen invalid programs."
+echo "Stages 1, 2 and 3 produced identical C and native binaries. All three native samples matched the seed compiler. Class GC and rejection checks passed. Both compilers rejected fourteen invalid programs."
 
 mkdir -p "$work/src/nest" "$work/reference-run" "$work/bootstrap-run"
 cat > "$work/src/nest/bird.nv" <<'NAVI'
+export class Bird(name: string) {}
 export const count: int = 20
 func secret() -> int { 1 }
 func tone() -> string { "green" }
@@ -82,6 +106,7 @@ export { tone };
 export func next() -> int { count + secret() }
 NAVI
 cat > "$work/src/labels.navi" <<'NAVI'
+export class Bird(number: int) {}
 func secret() -> string { "Rio" }
 export func tag() -> string { secret() }
 NAVI
@@ -94,6 +119,7 @@ cat > "$work/src/entry.navi" <<'NAVI'
 import {flock as api, nest.bird.{next as score}, labels.*};
 import nest.bird;
 import std.io as io;
+func identity(x: nest.bird.Bird) -> api.bird.Bird { x }
 func read(path: string) -> Result<string, string> {io.readFile(path)}
 func main() {
     print(score() + api.weight())
@@ -101,6 +127,8 @@ func main() {
     print(api.bird.next())
     print(api.count)
     print(tag() + api.tag())
+    print(identity(nest.bird.Bird("macaw")).name)
+    print(Bird(7).number)
     let api = "abc"
     print(api.length())
     const written = io.writeFile("bird.txt", "Kiki")
@@ -116,7 +144,7 @@ NAVI
     "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/modules"
 (cd "$work/reference-run" && "$work/module-reference") > "$work/module-seed.out"
 (cd "$work/bootstrap-run" && "$work/modules") > "$work/module-stage.out"
-printf '%s\n' 42 greengreen 21 20 RioRio 3 true Kiki true > "$work/module-expected"
+printf '%s\n' 42 greengreen 21 20 RioRio macaw 7 3 true Kiki true > "$work/module-expected"
 cmp "$work/module-expected" "$work/module-seed.out"
 cmp "$work/module-expected" "$work/module-stage.out"
 cmp "$work/reference-run/bird.txt" "$work/bootstrap-run/bird.txt"

@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions DisableDelayedExpansion
 set "compiler=%~1"
 if "%compiler%"=="" set "compiler=naviary.exe"
 if exist "%compiler%" for %%I in ("%compiler%") do set "compiler=%%~fI"
@@ -24,21 +24,41 @@ for %%S in (1 2 3) do (
     call :stage %%S
     if errorlevel 1 goto done
 )
-for %%S in (flock width) do (
+for %%S in (flock width classes) do (
     "%compiler%" build %%S.navi -o "%work%\reference.exe"
     if errorlevel 1 goto done
     "%work%\stage3.exe" < %%S.navi > "%work%\sample.c"
     if errorlevel 1 goto done
     "%CLANG%" -std=c11 -O2 -Wall -Werror -I"%work%" "%work%\sample.c" "%work%\libnaviary_runtime.a" -Wl,-Bstatic,-lwinpthread,-Bdynamic -pthread -lm -o "%work%\sample.exe"
     if errorlevel 1 goto done
+    setlocal
+    if "%%S"=="classes" set "NAVIARY_GC_THRESHOLD=1"
     "%work%\reference.exe" > "%work%\expected"
     if errorlevel 1 goto done
     "%work%\sample.exe" > "%work%\actual"
     if errorlevel 1 goto done
     "%compare%" %binary% "%work%\expected" "%work%\actual" > nul
     if errorlevel 1 goto done
+    endlocal
 )
-echo Three Windows bootstrap stages produced identical C and EXE bytes. Sample output matched the seed byte for byte.
+for /f "usebackq delims=" %%L in ("class-errors.txt") do (
+    set "source=%%L"
+    setlocal EnableDelayedExpansion
+    >"!work!\class-error.navi" echo(!source!
+    endlocal
+    "%compiler%" check "%work%\class-error.navi" > nul 2>&1
+    if errorlevel 2 goto done
+    if not errorlevel 1 goto accepted
+    "%work%\stage3.exe" < "%work%\class-error.navi" > nul 2>&1
+    if errorlevel 2 goto done
+    if not errorlevel 1 goto accepted
+)
+cmd /c exit 0
+echo Three Windows bootstrap stages produced identical C and EXE bytes. All three samples matched the seed byte for byte. Invalid class programs were rejected.
+goto done
+:accepted
+echo Accepted invalid class program 1>&2
+cmd /c exit 1
 :done
 set "result=%errorlevel%"
 popd

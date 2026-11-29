@@ -357,6 +357,8 @@ impl Type {
 enum Slot {
     Root(usize),
     Scalar(usize),
+    // The frame still traces the root while generated code reads its immutable copy.
+    CachedRoot { root: usize, local: usize },
 }
 
 impl std::fmt::Display for Slot {
@@ -364,6 +366,7 @@ impl std::fmt::Display for Slot {
         match self {
             Self::Root(i) => write!(f, "roots[{i}]"),
             Self::Scalar(i) => write!(f, "scalars[{i}]"),
+            Self::CachedRoot { local, .. } => write!(f, "local{local}"),
         }
     }
 }
@@ -425,7 +428,7 @@ impl<'a> Frame<'a> {
         let end = self.root_count;
         self.root_count = base;
         let result = match value {
-            Some(Slot::Root(i)) if i >= base => {
+            Some(Slot::Root(i) | Slot::CachedRoot { root: i, .. }) if i >= base => {
                 if i != base {
                     writeln!(self.code, "roots[{base}]=roots[{i}];").unwrap();
                 }
@@ -750,7 +753,18 @@ impl<'a> Frame<'a> {
             };
             let kept = self.release(start, live);
             if let Stmt::Bind(binding) = stmt {
-                self.locals.insert(binding.name.clone(), kept.unwrap());
+                let mut value = kept.unwrap();
+                if !binding.mutable
+                    && binding.value.is_some()
+                    && !self.cells.contains(&binding.name)
+                    && let Slot::Root(index) = value
+                {
+                    let local = self.label;
+                    self.label += 1;
+                    writeln!(self.code, "const NaValue local{local}={value};").unwrap();
+                    value = Slot::CachedRoot { root: index, local };
+                }
+                self.locals.insert(binding.name.clone(), value);
             } else if i + 1 == block.len() {
                 result = kept;
             }
@@ -919,7 +933,7 @@ impl<'a> Frame<'a> {
             ExprKind::Name(name) => match self.locals.get(name) {
                 Some(v) if self.cells.contains(name) => format!("na_index({v},na_int(0))"),
                 // An immutable local already has a live, stable root for the whole expression.
-                Some(v @ Slot::Root(_))
+                Some(v @ (Slot::Root(_) | Slot::CachedRoot { .. }))
                     if root
                         && self
                             .syms

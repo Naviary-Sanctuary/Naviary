@@ -1,0 +1,36 @@
+class Bird(name: string, name: int) {} func main() {}
+class Bird(name: string age: int) {} func main() {}
+class Bird(name: string) {func name() {}} func main() {}
+class Bird {func note() {} func note() {}} func main() {}
+class Bird(name: string) {} func main() {Bird("x").name = "y"}
+class Bird(mut age: int) {} func main() {Bird(1).age = "old"}
+class Bird {func note() -> string {1}} func main() {}
+class Bird(name: string) {} func main() {Bird()}
+class Bird {func note(s: string) {}} func main() {Bird().note(1)}
+class Bird {} func main() {Bird().note()}
+class Bird {} func main() {print(Bird().name)}
+class Bird {private func note() {}} func main() {Bird().note()}
+class Bird {protected func note() {}} func main() {Bird().note()}
+class Bird {static func note() {}} func main() {Bird().note()}
+class Bird {func note() {}} func main() {Bird::note()}
+class Bird {static func note() {print(this)}} func main() {}
+class Bird {} class Other {} func main() {const x: Bird = Other()}
+class Bird(name: string) {constructor(age: int) {}} func main() {}
+class Bird(name: string) {constructor(age: int) {print(age); this.name = "x"}} func main() {}
+class Bird(name: string) {constructor(age: int) {this.name = this.name}} func main() {}
+class Bird(name: string) {constructor(age: int) {this.name = this.note()} func note() -> string {"x"}} func main() {}
+class Bird(name: string) {constructor(age: int) {this.name = note(this)}} func note(b: Bird) -> string {"x"} func main() {}
+class Bird(name: string) {private constructor(age: int) {this.name = "x"}} func main() {}
+class Bird(name: string) {} func main() {Bird(age: "x")}
+class Bird(name: string, age: int) {} func main() {Bird(name: "x", 2)}
+class Bird(name: string, age: int) {} func main() {Bird(name: "x", name: "y")}
+class Bird(name: string) {constructor(age: int) {this.name = "x"; const alias = this; alias.name = "y"}} func main() {}
+class Bird {private name: string} func main() {print(Bird("x").name)}
+class Bird {private name: string; public name: int} func main() {}
+class Bird {protected name: string; func name() {}} func main() {}
+class if {} func main() {}
+class string {} func main() {}
+class Bird {func return() {}} func main() {}
+class Bird {func note() {let this = 1}} func main() {}
+class Bird(value: int??) {} func main() {}
+class Bird(wing: int) {constructor(x: int) {this.wing = x; return}} func main() {}

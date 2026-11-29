@@ -1,5 +1,5 @@
 // Compile the entry on stdin and its file modules to C11 on stdout.
-import lexer.{lex, tokens};
+import lexer.{lex, tokens, tokenLines};
 extern func access(path: string, mode: i32) -> i32
 
 const files: string[][] = []
@@ -15,6 +15,19 @@ const locals: string[][] = []
 const active: int[] = [0]
 const globals: string[][] = []
 const functions: string[][] = []
+// Nominal types use module-independent symbols. Fields and method slots are keyed by symbol and name.
+const classes: string[][] = []
+const fields: string[][] = []
+const methods: string[][] = []
+const checking: bool[] = [false]
+const tryingOverload: bool[] = [false]
+const mismatch: bool[] = [false]
+const missingFields: string[] = []
+const missingCount: int[] = [0]
+const constructing: string[] = [""]
+const parameterModes: string[] = []
+const mutableParameters: string[][] = []
+const enclosing: string[] = [""]
 const nextSlot: int[] = [0]
 const loops: int[] = [0]
 const code: string[] = []
@@ -45,7 +58,8 @@ func need(w: string) {
 }
 func identifier() -> string {
     const n = consume()
-    if !"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".contains(n.at(0)) { panic("expected name, found " + n) }
+    const keywords = ".func.let.class.interface.override.return.mut.const.if.else.while.for.in.loop.break.continue.match.true.false.nil.export.import.as.static.abstract.private.protected.public."
+    if keywords.contains("."+n+".") || !"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".contains(n.at(0)) { panic("expected name, found " + n) }
     return n
 }
 func readType() -> string {
@@ -57,36 +71,79 @@ func readType() -> string {
         const error = readType()
         need(">")
         t = "Result<" + ok + "," + error + ">"
-    } else if find(integers,integers.length(),t).length() == 0 && t != "bool" && t != "string" && t != "void" { panic("unknown type " + t) }
+    } else if find(integers,integers.length(),t).length() == 0 && t != "bool" && t != "string" && t != "void" {
+        while take(".") {t = t + "." + identifier()}
+        if checking[0] {
+            let symbol = find(scope,scope.length(),current[0]+"."+t)
+            if symbol.length() == 0 {
+                let prefix = ""
+                let i = 0
+                while i < t.length() {
+                    let part = ""
+                    while i < t.length() && t.at(i) != "." {part = part+t.at(i); i=i+1}
+                    if prefix != "" {prefix = prefix+"."}
+                    prefix = prefix+part
+                    if symbol.length() == 0 {symbol = find(scope,scope.length(),current[0]+"."+prefix)}
+                    else if symbol[2] == "module" {symbol = find(exports,exports.length(),symbol[1]+"."+part)}
+                    else {panic("unknown type " + t)}
+                    i=i+1
+                }
+            }
+            if symbol.length()==0 || symbol[2]!="class" {panic("unknown type "+t)}
+            t = symbol[1]
+        }
+    }
     if t == "i32" && intIs32[0] || t == "i64" && !intIs32[0] {t = "int"}
-    while take("[") {
+    while peek() == "[" || peek() == "?" {
+        if take("?") {
+            if t == "void" {panic("void optional")}
+            t = t + "?"
+            continue
+        }
+        need("[")
         if t == "void" { panic("void array element") }
         need("]")
         t = t + "[]"
     }
     return t
 }
-func header() -> string[] {
+func header(owner: string, mode: string) -> string[] {
     const external = take("extern")
-    need("func")
-    const n = identifier()
-    let sig: string[] = [n, "void", "native"]
-    if external { sig[2] = "extern" }
-    need("(")
-    if !take(")") {
-        let done = false
-        while !done {
+    let name = ""
+    if mode == "primary" {need("class"); name = identifier()}
+    else if mode == "secondary" {need("constructor"); name = "constructor"}
+    else {need("func"); name = identifier()}
+    let sig: string[] = [name, "void", mode]
+    if external {sig[2] = "extern"}
+    if mode == "primary" || mode == "secondary" {sig[1] = owner}
+    if mode != "primary" || peek() == "(" {
+        need("(")
+        while !take(")") {
+            let mutable = "const"
+            if take("mut") {mutable = "mut"}
+            const position=(sig.length()-3)/2
+            if position < parameterModes.length() {parameterModes[position]=mutable} else {parameterModes.append(mutable)}
             const param = identifier()
+            if param == "this" || param == "super" {panic("reserved parameter "+param)}
+            let i = 3
+            while i < sig.length() {
+                if sig[i] == param {panic("duplicate parameter "+param)}
+                i = i + 2
+            }
             need(":")
             const ty = readType()
-            if ty == "void" { panic("void parameter") }
+            if ty == "void" {panic("void parameter")}
+            if mode == "primary" && checking[0] {
+                fields.append([owner+"."+param,ty,toString((sig.length()-3)/2),mutable,"public"])
+            }
             sig.append(param)
             sig.append(ty)
-            done = take(")")
-            if !done { need(",") }
+            if peek() != ")" && !take(",") {
+                if mode != "primary" || tokenLines[cursor[0]] == tokenLines[cursor[0]-1] {panic("expected comma between parameters")}
+            }
         }
     }
-    if take("->") { sig[1] = readType() }
+    if mode != "primary" && mode != "secondary" && take("->") {sig[1] = readType()}
     return sig
 }
 func find(table: string[][], limit: int, name: string) -> string[] {
@@ -99,6 +156,7 @@ func find(table: string[][], limit: int, name: string) -> string[] {
     return empty
 }
 func cSignature(sig: string[]) -> string {
+    if sig[2] == "method" {return "static __attribute__((unused)) NaValue f_"+sig[0]+"(NaValue self,const NaValue *args)"}
     let params = ""
     let i = 3
     while i < sig.length() {
@@ -119,7 +177,7 @@ func skipInitializer() {
     } else {
         const negative = take("-")
         const t = consume()
-        if !"0123456789".contains(t.at(0)) && (negative || t != "true" && t != "false" && t.at(0) != "\"") {
+        if !"0123456789".contains(t.at(0)) && (negative || t != "true" && t != "false" && t != "nil" && t.at(0) != "\"") {
             panic("global initializer requires literal values")
         }
     }
@@ -167,13 +225,14 @@ func declare(path: string) -> string {
     while peek() != "$end" {
         const published = take("export")
         if !published && take("import") {imports([], requests, "private", false)}
-        else if published && peek() != "func" && peek() != "extern" && peek() != "const" {
+        else if published && peek() != "func" && peek() != "extern" && peek() != "const" && peek() != "class" {
             imports([], requests, "public", false)
         } else {
             positions.append(cursor[0])
             owners.append(module)
             let name = ""
             let symbol = ""
+            let kind = "item"
             if take("const") {
                 name = identifier()
                 symbol = module + "_" + name
@@ -184,14 +243,17 @@ func declare(path: string) -> string {
                 need("=")
                 skipInitializer()
             } else {
-                const sig = header()
+                let mode = "native"
+                if peek() == "class" {mode = "primary"; kind = "class"}
+                const sig = header("",mode)
                 name = sig[0]
                 symbol = module + "_" + name
-                if path == "" && name == "main" {symbol = "main"}
-                sig[0] = symbol
-                functions.append(sig)
-                print(cSignature(sig) + ";")
-                if sig[2] == "native" {
+                if mode == "primary" {
+                    if ".int.float.i8.i16.i32.i64.f32.f64.string.bool.void.Result.Map.Set.Range.Task.nil.this.super.".contains("."+name+".") {panic("reserved type name "+name)}
+                    symbol = "c" + toString(classes.length())
+                    classes.append([symbol,name,path])
+                } else if path == "" && name == "main" {symbol = "main"}
+                if sig[2] == "native" || mode == "primary" && peek() == "\{" {
                     need("\{")
                     let depth = 1
                     while depth > 0 {
@@ -202,7 +264,7 @@ func declare(path: string) -> string {
                 }
             }
             if find(scope, scope.length(), module + "." + name).length() > 0 {panic("duplicate declaration " + name)}
-            let entry: string[] = [module + "." + name, symbol, "item", module, name]
+            let entry: string[] = [module + "." + name, symbol, kind, module, name]
             scope.append(entry)
             if published {exports.append(entry)}
         }
@@ -301,6 +363,15 @@ func declare(path: string) -> string {
 func compatible(expected: string, actual: string, mode: string) -> string {
     if expected == actual || actual == "$never" {return expected}
     if expected == "$never" && mode != "" {return actual}
+    if expected.length()>1 && expected.at(expected.length()-1)=="?" {
+        if actual=="nil" {return expected}
+        let inner=actual
+        if actual.length()>1 && actual.at(actual.length()-1)=="?" {inner=element(actual+"]")}
+        const accepted=compatible(element(expected+"]"),inner,mode)
+        if accepted=="$discard" {return accepted}
+        return accepted+"?"
+    }
+    if mode=="common" && actual.length()>1 && actual.at(actual.length()-1)=="?" {return compatible(actual,expected,mode)}
     if expected.length() > 2 && expected.at(expected.length()-1) == "]" && actual.at(0) == "[" {
         if actual != "[]" {compatible(element(expected),element(actual),"")}
         return expected
@@ -311,11 +382,18 @@ func compatible(expected: string, actual: string, mode: string) -> string {
         const to = find(integers,integers.length(),expected)
         if to.length() > 0 {
             if to[1] >= from[1] {return expected}
-            if mode != "" {return actual}
+            if mode == "common" || mode == "$discard" {return actual}
         }
     }
+    if tryingOverload[0] && mode != "$discard" {mismatch[0]=true; return expected}
     if mode == "$discard" {return mode}
-    panic("expected " + expected + ", found " + actual)
+    let want=expected
+    let got=actual
+    const required=find(classes,classes.length(),expected)
+    const supplied=find(classes,classes.length(),actual)
+    if required.length()>0 {want=required[1]; if required[2]!="" {want=required[2]+"."+want}}
+    if supplied.length()>0 {got=supplied[1]; if supplied[2]!="" {got=supplied[2]+"."+got}}
+    panic("expected " + want + ", found " + got)
     return ""
 }
 func element(t: string) -> string {
@@ -337,7 +415,7 @@ func temporary(code: string, ty: string) -> string[] {
     return value
 }
 func precedence(op: string) -> int {
-    if op == "=" {return 1}
+    if op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" {return 1}
     if op == "||" {return 2}
     if op == "&&" {return 3}
     if op == "==" || op == "!=" {return 5}
@@ -346,16 +424,136 @@ func precedence(op: string) -> int {
     if op == "*" || op == "/" || op == "%" {return 8}
     return 0
 }
-func call(name: string, spelling: string) -> string[] {
+func call(name: string, spelling: string, receiver: string, slot: string) -> string[] {
     const sig = find(functions, functions.length(), name)
+    if sig.length()>0 {
+        const overloads: string[][]=[]
+        const constructor=sig[2]=="primary"
+        if constructor {
+            let i=0
+            while i<functions.length() {
+                const other=functions[i]
+                if other[2]=="secondary" && other[1]==sig[1] {overloads.append(other)}
+                i=i+1
+            }
+        }
+        overloads.append(sig)
+        // Locate the arguments once. A rejected overload must leave no generated instructions.
+        const starts: int[]=[]
+        const labels: string[]=[]
+        let named=false
+        if !take(")") {
+            while true {
+                let label=""
+                if tokens[cursor[0]+1]==":" {
+                    label=identifier()
+                    need(":")
+                    named=true
+                } else if named {panic("positional argument follows a named argument")}
+                labels.append(label)
+                starts.append(cursor[0])
+                let depth=0
+                while depth>0 || peek()!="," && peek()!=")" {
+                    const t=consume()
+                    if t=="(" || t=="[" || t=="\{" {depth=depth+1}
+                    if t==")" || t=="]" || t=="\}" {depth=depth-1}
+                    if depth<0 {panic("unbalanced call arguments")}
+                }
+                if take(")") {break}
+                need(",")
+            }
+        }
+        const end=cursor[0]
+        const savedLines=lines[0]
+        const savedSlots=nextSlot[0]
+        const outer=tryingOverload[0]
+        const failed=mismatch[0]
+        let alternative=0
+        while alternative<overloads.length() {
+            const target=overloads[alternative]
+            alternative=alternative+1
+            const count=(target.length()-3)/2
+            if starts.length()>count || !constructor && starts.length()!=count {continue}
+            const order:int[]=[]
+            const parameters:int[]=[]
+            let i=0
+            while i<count {order.append(-1);i=i+1}
+            i=0
+            let valid=true
+            while i<labels.length() && valid {
+                let j=i
+                if labels[i]!="" {
+                    j=0
+                    while j<count && target[j*2+3]!=labels[i] {j=j+1}
+                }
+                if j==count || order[j]>=0 {valid=false}
+                else {order[j]=i;parameters.append(j)}
+                i=i+1
+            }
+            i=0
+            while i<count && valid {
+                if order[i]<0 {
+                    const ty=target[i*2+4]
+                    const suffix=ty.at(ty.length()-1)
+                    if !constructor || suffix!="]" && suffix!="?" {valid=false}
+                }
+                i=i+1
+            }
+            if !valid {continue}
+            tryingOverload[0]=outer || alternative<overloads.length()
+            mismatch[0]=false
+            lines[0]=savedLines
+            nextSlot[0]=savedSlots
+            const args: string[]=[]
+            i=0
+            while i<starts.length() && !mismatch[0] {
+                cursor[0]=starts[i]
+                const ty=target[parameters[i]*2+4]
+                const value=expression(1,false,ty,false)
+                compatible(ty,value[0],"")
+                if peek()!="," && peek()!=")" {panic("unexpected token in call argument")}
+                args.append(value[1])
+                i=i+1
+            }
+            valid=!mismatch[0]
+            tryingOverload[0]=outer
+            mismatch[0]=failed
+            if !valid {continue}
+            cursor[0]=end
+            let code="f_"+target[0]+"("
+            if receiver!="" {
+                code="na_method("+receiver+","+slot+")("+receiver+","
+                if count==0 {return temporary(code+"NULL)",target[1])}
+                code=code+"(NaValue[])\{"
+            }
+            i=0
+            while i<count {
+                if i>0 {code=code+","}
+                if order[i]>=0 {code=code+args[order[i]]}
+                else {
+                    const ty=target[i*2+4]
+                    if ty.at(ty.length()-1)=="?" {code=code+"na_nil()"}
+                    else {code=code+temporary("na_array(NULL,0)",ty)[1]}
+                }
+                i=i+1
+            }
+            if receiver!="" {code=code+"\}"}
+            return temporary(code+")",target[1])
+        }
+        if outer {
+            mismatch[0]=true
+            cursor[0]=end
+            lines[0]=savedLines
+            nextSlot[0]=savedSlots
+            return temporary("na_nil()",sig[1])
+        }
+        panic("wrong argument count for "+spelling+" or no matching parameter list")
+    }
     let args: string[][] = []
     if !take(")") {
         let done = false
         while !done {
-            const next = args.length()*2 + 4
-            let hint = ""
-            if next < sig.length() {hint = sig[next]}
-            args.append(expression(1, false, hint, false))
+            args.append(expression(1, false, "", false))
             done = take(")")
             if !done {need(",")}
         }
@@ -382,17 +580,8 @@ func call(name: string, spelling: string) -> string[] {
         }
         return temporary("na_builtin(\"" + name + "\",(NaValue[])\{" + values + "\}," + toString(count) + ")", ty)
     }
-    if sig.length() == 0 {panic("unknown function " + spelling)}
-    if args.length()*2+3 != sig.length() {panic("wrong argument count for " + spelling)}
-    let code = "f_" + name + "("
-    let i = 0
-    while i < args.length() {
-        compatible(sig[i*2+4],args[i][0],"")
-        if i > 0 {code = code + ","}
-        code = code + args[i][1]
-        i = i + 1
-    }
-    return temporary(code + ")", sig[1])
+    panic("unknown function " + spelling)
+    return []
 }
 func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
     let t = consume()
@@ -495,6 +684,11 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
         }
         return result
     }
+    if t == "nil" {return temporary("na_nil()","nil")}
+    if t == "$text" {
+        need("(")
+        return call("toString","interpolation","","")
+    }
     if t == "true" || t == "false" {return temporary("na_bool("+t+")","bool")}
     if t.at(0) == "\"" {return temporary("na_string("+t+",sizeof("+t+")-1)","string")}
     if "0123456789".contains(t.at(0)) {
@@ -512,7 +706,7 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
         let limit = bounds[3]
         let sign = ""
         if negative {sign = "-"; limit = bounds[4]}
-        if digits.length() > limit.length() || digits.length() == limit.length() && digits > limit {panic("integer literal out of range")}
+        if digits.length() > limit.length() || digits.length() == limit.length() && digits > limit {if tryingOverload[0] {mismatch[0]=true} else {panic("integer literal out of range")}}
         let constant = sign + "INT64_C(" + digits + ")"
         if negative && digits == "9223372036854775808" {constant = "INT64_MIN"}
         const value = temporary("na_int("+constant+")","int")
@@ -539,21 +733,38 @@ func atom(discard: bool, hint: string, operandOnly: bool) -> string[] {
                 symbol = find(exports, exports.length(), symbol[1] + "." + member)
                 if symbol.length() == 0 {panic("module does not export " + member)}
             }
-            if take("(") {return call(symbol[1], t)}
+            if symbol[2] == "class" && take("::") {
+                const member = identifier()
+                const method = find(methods,methods.length(),symbol[1]+"."+member)
+                if method.length()==0 || method[4]!="static" {panic("unknown static method "+member)}
+                if method[3]!="public" && enclosing[0]!=symbol[1] {panic("inaccessible method "+member)}
+                need("(")
+                return call(method[1],member,"","")
+            }
+            if take("(") {return call(symbol[1],t,"","")}
             binding = find(globals, globals.length(), symbol[1])
         } else if take("(") {
             if t != "print" && t != "toString" && t != "panic" {panic("unknown function " + t)}
-            return call(t, t)
+            return call(t,t,"","")
         }
     } else if peek() == "(" {panic("binding is not callable: " + t)}
     if binding.length() == 0 {panic("unknown variable " + t)}
+    if t == "this" && missingCount[0]>0 {
+        if peek()!="." || tokens[cursor[0]+2]=="(" {panic("cannot use this before initialization finishes")}
+        let i=0
+        while i<missingCount[0] {
+            if missingFields[i]==tokens[cursor[0]+1] {panic("field read before initialization")}
+            i=i+1
+        }
+    }
     const value = temporary(binding[2],binding[1])
     value[2] = binding[3]
     value[3] = binding[2]
     return value
 }
 
-func expression(minimum: int, discard: bool, hint: string, operandOnly: bool) -> string[] {
+func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool) -> string[] {
+    if hint.length()>1 && hint.at(hint.length()-1)=="?" {hint = element(hint+"]")}
     let atomHint = hint
     // Only the complete expression takes a contextual type. A cast or operator consumes its operand first.
     if hint != "" && peek() != "$end" {
@@ -593,6 +804,27 @@ func expression(minimum: int, discard: bool, hint: string, operandOnly: bool) ->
             left[4] = index[1]
         } else if take(".") {
             const method = identifier()
+            if find(classes,classes.length(),left[0]).length() > 0 {
+                const key = left[0]+"."+method
+                if take("(") {
+                    const member = find(methods,methods.length(),key)
+                    if member.length()==0 || member[4]!="method" {panic("unknown instance method "+method)}
+                    if member[3]!="public" && enclosing[0]!=left[0] {panic("inaccessible method "+method)}
+                    left = call(member[1],method,left[1],member[2])
+                } else {
+                    const field = find(fields,fields.length(),key)
+                    if field.length()==0 {panic("unknown field "+method)}
+                    if field[4]!="public" && enclosing[0]!=left[0] {panic("inaccessible field "+method)}
+                    const own = left[2]=="this" && constructing[0]!=""
+                    const object = left[1]
+                    left = temporary("na_field("+object+","+field[2]+")",field[1])
+                    left[2] = field[3]
+                    if own {left[2]="mut"}
+                    left[3] = object
+                    left[4] = field[2]
+                }
+                continue
+            }
             need("(")
             if method == "length" {
                 need(")")
@@ -625,10 +857,18 @@ func expression(minimum: int, discard: bool, hint: string, operandOnly: bool) ->
             else {left[0]=dest; left[2]=""}
         } else if precedence(peek()) >= minimum {
             const op = consume()
-            if op == "=" {
-                const right = expression(1, false, left[0], false)
+            if precedence(op) == 1 {
+                let right = expression(1, false, left[0], false)
                 compatible(left[0],right[0],"")
+                if op != "=" {
+                    if left[0] != "string" || op != "+=" {compatible("$integer",left[0],"")}
+                    let operation = "na_binary(\""+op.at(0)+"\","+left[1]+","+right[1]+")"
+                    const width = find(integers,integers.length(),left[0])
+                    if width.length()>0 && width[2]!="64" {operation="na_number_cast("+operation+","+width[2]+")"}
+                    right = temporary(operation,left[0])
+                }
                 if left[2] == "let" {writeInstruction(left[3]+"="+right[1]+";")}
+                else if left[2] == "mut" {writeInstruction("na_set_field("+left[3]+","+left[4]+","+right[1]+");")}
                 else if left[2] == "index" {writeInstruction("na_set_index("+left[3]+","+left[4]+","+right[1]+");")}
                 else {panic("assignment requires a mutable variable or array index")}
                 right[0] = left[0]
@@ -667,7 +907,7 @@ func expression(minimum: int, discard: bool, hint: string, operandOnly: bool) ->
             let limit = width[3]
             if left[4] == "-" {limit = width[4]}
             const digits = left[3]
-            if digits.length() > limit.length() || digits.length() == limit.length() && digits > limit {panic("integer literal out of range for " + hint)}
+            if digits.length() > limit.length() || digits.length() == limit.length() && digits > limit {if tryingOverload[0] {mismatch[0]=true} else {panic("integer literal out of range for " + hint)}}
             left[0] = hint
         }
     }
@@ -675,6 +915,7 @@ func expression(minimum: int, discard: bool, hint: string, operandOnly: bool) ->
 }
 
 func bind(name: string, ty: string, storage: string, mutability: string, start: int) {
+    if (name=="this" || name=="super") && mutability!="this" {panic("reserved variable name "+name)}
     let i = start
     while i < active[0] {
         if locals[i][0] == name {panic("duplicate local " + name)}
@@ -686,7 +927,9 @@ func bind(name: string, ty: string, storage: string, mutability: string, start: 
     active[0] = active[0]+1
 }
 func emitReturn(slot: string) {
-    writeInstruction("na_leave(&frame);return "+slot+";")
+    let result=slot
+    if constructing[0]!="" {result=constructing[0]}
+    writeInstruction("na_leave(&frame);return "+result+";")
 }
 func conditional(resultType: string) -> bool {
     const condition = expression(1, false, "", false)
@@ -708,19 +951,41 @@ func block(resultType: string, tail: bool) -> bool {
     let exits = false
     while !take("\}") {
         if take(";") {continue}
-        if peek() == "let" || peek() == "const" {
+        if missingCount[0]>0 {
+            need("this")
+            need(".")
+            const name=identifier()
+            const field=find(fields,fields.length(),enclosing[0]+"."+name)
+            if field.length()==0 {panic("unknown field "+name)}
+            need("=")
+            const rhs=expression(1,false,field[1],false)
+            compatible(field[1],rhs[0],"")
+            writeInstruction("na_set_field("+constructing[0]+","+field[2]+","+rhs[1]+");")
+            let i=0
+            while i<missingCount[0] {
+                if missingFields[i]==name {
+                    missingCount[0]=missingCount[0]-1
+                    missingFields[i]=missingFields[missingCount[0]]
+                    break
+                }
+                i=i+1
+            }
+        } else if peek() == "let" || peek() == "const" {
             const mode = consume()
             const name = identifier()
             let ty = ""
             if take(":") {ty = readType()}
-            need("=")
-            const init = expression(1, false, ty, false)
+            let init: string[] = []
+            if take("=") {init = expression(1, false, ty, false)}
+            else if mode == "let" && ty.length() > 1 && ty.at(ty.length()-1) == "?" {init = temporary("na_nil()",ty)}
+            else {panic("binding requires an initializer")}
             if ty == "" {ty = init[0]}
             compatible(ty,init[0],"")
-            if ty == "[]" || ty == "void" {panic("binding requires a concrete type")}
+            if ty == "[]" || ty == "void" || ty == "nil" {panic("binding requires a concrete type")}
             const storage = temporary(init[1],ty)
             bind(name,ty,storage[1],mode,start)
         } else if take("return") {
+            if constructing[0]!="" {panic("return outside a function")}
             if peek() == ";" || peek() == "\}" {
                 compatible("void",resultType,"")
                 emitReturn("na_nil()")
@@ -809,6 +1074,11 @@ func foreign(sig: string[], spelling: string) {
 }
 func emit() {
     let initTokens: int[] = []
+    let initOwners: string[] = []
+    let bodyTokens: int[] = []
+    let bodyOwners: string[] = []
+    let bodyClasses: string[] = []
+    let spellings: string[] = []
     let declaration = 0
     while declaration < positions.length() {
         cursor[0] = positions[declaration]
@@ -816,35 +1086,191 @@ func emit() {
         declaration = declaration + 1
         if take("const") {
             initTokens.append(cursor[0])
-            identifier()
+            initOwners.append(current[0])
+            const name = identifier()
             need(":")
-            readType()
-            need("=")
-            skipInitializer()
-        } else {
-            const sig=header()
-            const spelling = sig[0]
-            sig[0] = find(scope, scope.length(), current[0] + "." + spelling)[1]
-            print(cSignature(sig)+"\{")
-            if sig[2] == "extern" {foreign(sig, spelling)}
+            const symbol = find(scope,scope.length(),current[0]+"."+name)
+            const global = find(globals,globals.length(),symbol[1])
+            global[1] = readType()
+            continue
+        }
+        let owner = ""
+        let mode = "native"
+        if peek() == "class" {
+            owner = find(scope,scope.length(),current[0]+"."+tokens[cursor[0]+1])[1]
+            mode = "primary"
+        }
+        let vtable = ""
+        let methodCount = 0
+        let visibility = "public"
+        let primary: string[] = []
+        while true {
+            const sig = header(owner,mode)
+            const name = sig[0]
+            if mode == "native" {sig[0] = find(scope,scope.length(),current[0]+"."+name)[1]}
+            else if mode == "primary" {sig[0] = owner; primary = sig}
+            else if mode=="secondary" {sig[0]="ctor"+toString(functions.length())}
             else {
-                active[0]=0
-                let i=3
-                while i<sig.length() {
-                    const storage=temporary("p_"+sig[i],sig[i+1])
-                    bind(sig[i],sig[i+1],storage[1],"const",0)
-                    i=i+2
+                const key = owner+"."+name
+                if find(fields,fields.length(),key).length()>0 {panic("method conflicts with field "+name)}
+                if find(methods,methods.length(),key).length()>0 {panic("duplicate method "+name)}
+                sig[0] = "member"+toString(functions.length())
+                methods.append([key,sig[0],toString(methodCount),visibility,mode])
+                if mode == "method" {
+                    if methodCount>0 {vtable = vtable+","}
+                    vtable = vtable+"f_"+sig[0]
+                    methodCount = methodCount+1
                 }
-                writeInstruction("na_safepoint();")
+            }
+            let j=3
+            while j<sig.length() {
+                if parameterModes[(j-3)/2]=="mut" {mutableParameters.append([sig[0]+"."+sig[j]])}
+                j=j+2
+            }
+            functions.append(sig)
+            bodyTokens.append(cursor[0])
+            bodyClasses.append(owner)
+            bodyOwners.append(current[0])
+            spellings.append(name)
+            if mode!="primary" {print(cSignature(sig)+";")}
+            if mode == "primary" {if !take("\{") {break}}
+            else if sig[2] != "extern" {
+                need("\{")
+                let depth = 1
+                while depth > 0 {
+                    const t = consume()
+                    if t == "\{" {depth = depth+1}
+                    if t == "\}" {depth = depth-1}
+                }
+            }
+            if owner == "" {break}
+            // A field written in the class body as name: Type also belongs to the primary constructor.
+            let finished=false
+            while true {
+                while take(";") {}
+                if take("\}") {finished=true; break}
+                visibility="public"
+                if peek()=="public" || peek()=="private" || peek()=="protected" {visibility=consume()}
+                if tokens[cursor[0]+1]!=":" {break}
+                const name=identifier()
+                need(":")
+                const ty=readType()
+                const key=owner+"."+name
+                if ty=="void" || name=="this" || name=="super" {panic("invalid field "+name)}
+                if find(fields,fields.length(),key).length()>0 || find(methods,methods.length(),key).length()>0 {panic("duplicate class member "+name)}
+                fields.append([key,ty,toString((primary.length()-3)/2),"const",visibility])
+                primary.append(name)
+                primary.append(ty)
+                take(",")
+            }
+            if finished {break}
+            mode = "method"
+            if take("static") {mode="static"}
+            if peek()=="constructor" {
+                if visibility!="public" || mode=="static" {panic("secondary constructors must be public")}
+                mode="secondary"
+            }
+            if peek()=="extern" {panic("unsupported external class member")}
+        }
+        if owner != "" {
+            print(cSignature(primary)+";")
+            if vtable == "" {vtable="NULL"}
+            print("static const NaMethod vt_"+owner+"[]=\{"+vtable+"\};")
+            let mask = "UINT64_C(0)"
+            let i = 3
+            while i < primary.length() {
+                const bit = ((i-3)/2)%64
+                if i>3 && bit==0 {mask=mask+",UINT64_C(0)"}
+                let ty=primary[i+1]
+                while ty.at(ty.length()-1)=="?" {ty=element(ty+"]")}
+                if ty!="bool" && find(integers,integers.length(),ty).length()==0 {
+                    mask=mask+"|(UINT64_C(1)<<"+toString(bit)+")"
+                }
+                i=i+2
+            }
+            print("static const uint64_t bits_"+owner+"[]=\{"+mask+"\};")
+            const meta=find(classes,classes.length(),owner)
+            meta.append(toString(methodCount))
+            print("static const NaType type_"+owner+"=\{\""+meta[1]+"\","+toString((primary.length()-3)/2)+",bits_"+owner+"\};")
+        }
+    }
+    let f=0
+    while f<functions.length() {
+        const sig=functions[f]
+        current[0]=bodyOwners[f]
+        enclosing[0]=bodyClasses[f]
+        const spelling=spellings[f]
+        cursor[0]=bodyTokens[f]
+        f=f+1
+        print(cSignature(sig)+"\{")
+        if sig[2]=="extern" {foreign(sig,spelling)}
+        else {
+            active[0]=0
+            constructing[0]=""
+            missingCount[0]=0
+            if sig[2]=="method" {
+                const self=temporary("self",enclosing[0])
+                bind("this",enclosing[0],self[1],"this",0)
+            }
+            let values=""
+            let i=3
+            while i<sig.length() {
+                let param="p_"+sig[i]
+                if sig[2]=="method" {param="args["+toString((i-3)/2)+"]"}
+                const storage=temporary(param,sig[i+1])
+                let mode="const"
+                if find(mutableParameters,mutableParameters.length(),sig[0]+"."+sig[i]).length()>0 {mode="let"}
+                bind(sig[i],sig[i+1],storage[1],mode,0)
+                if sig[2]=="primary" {
+                    if i>3 {values=values+","}
+                    values=values+storage[1]
+                }
+                i=i+2
+            }
+            writeInstruction("na_safepoint();")
+            if sig[2]=="primary" || sig[2]=="secondary" {
+                if sig[2]=="secondary" {
+                    const primary=find(functions,functions.length(),enclosing[0])
+                    i=3
+                    while i<primary.length() {
+                        const ty=primary[i+1]
+                        const binding=find(locals,active[0],primary[i])
+                        let value="na_nil()"
+                        if binding.length()>0 && binding[1]==ty {value=binding[2]}
+                        else if ty.at(ty.length()-1)=="]" {value=temporary("na_array(NULL,0)",ty)[1]}
+                        else if ty.at(ty.length()-1)!="?" {
+                            if missingCount[0]<missingFields.length() {missingFields[missingCount[0]]=primary[i]}
+                            else {missingFields.append(primary[i])}
+                            missingCount[0]=missingCount[0]+1
+                        }
+                        if i>3 {values=values+","}
+                        values=values+value
+                        i=i+2
+                    }
+                }
+                let args="NULL"
+                if values!="" {args="(NaValue[])\{"+values+"\}"}
+                const owner=enclosing[0]
+                const meta=find(classes,classes.length(),owner)
+                const object=temporary("na_instance(vt_"+owner+","+meta[3]+",&type_"+owner+","+args+")",owner)
+                if sig[2]=="secondary" {
+                    constructing[0]=object[1]
+                    bind("this",owner,object[1],"this",0)
+                    block("void",true)
+                    if missingCount[0]>0 {panic("constructor leaves a required field uninitialized")}
+                }
+                emitReturn(object[1])
+                constructing[0]=""
+            } else {
                 const exits=block(sig[1],true)
                 if sig[1]=="void" {emitReturn("na_nil()")}
                 else if !exits {panic("missing return in "+spelling)}
-                flushFrame()
             }
-            print("\}")
+            flushFrame()
         }
-        take(";")
+        print("\}")
     }
+    enclosing[0]=""
     const mainSig=find(functions,functions.length(),"main")
     if mainSig.length()!=3 || mainSig[2]!="native" || mainSig[1]!="int" && mainSig[1]!="void" {panic("invalid entry point")}
     print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")
@@ -852,6 +1278,7 @@ func emit() {
     let i=0
     while i<initTokens.length() {
         cursor[0]=initTokens[i]
+        current[0]=initOwners[i]
         identifier()
         need(":")
         const ty=readType()
@@ -881,6 +1308,7 @@ func main() {
     exports.append(["std.io.readFile", "std.io.readFile", "item", "std.io", "readFile"])
     exports.append(["std.io.writeFile", "std.io.writeFile", "item", "std.io", "writeFile"])
     declare("")
+    checking[0] = true
     print("static NaValue g["+toString(globals.length()+1)+"];")
     cursor[0]=0
     emit()

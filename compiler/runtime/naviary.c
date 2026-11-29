@@ -103,7 +103,7 @@ typedef struct {
     uint64_t remembered_epoch;
     size_t cursor, card_words;
     uint64_t *dirty_cards;
-    bool survived, no_references;
+    bool survived;
 } Slot;
 
 struct NaObj {
@@ -135,7 +135,7 @@ static struct {
     pthread_mutex_t lock, allocation, edges[128];
     pthread_cond_t changed;
     pthread_t worker;
-    bool running, stopping, verbose, mutator_stopped;
+    bool running, stopping, verbose, mutator_stopped, frozen_roots_pending;
     atomic_int phase;
     atomic_bool handshake, waiting;
     NaFrame *frames;
@@ -392,9 +392,8 @@ static void shade(NaValue v, bool minor) {
     if (obj->kind == STRING || obj->kind == RANGE) return;
     if (obj->kind == OBJECT) {
         const NaType *type = obj->data.type;
-        if (type && (type->nfields == 0 ||
-                (type->nfields <= 64 && type->references && type->references[0] == 0))) {
-            if (minor) obj->state->no_references = true;
+        if (atomic_load_explicit(&obj->length, memory_order_relaxed) == 0 ||
+                (type && type->nfields <= 64 && type->references && type->references[0] == 0)) {
             return;
         }
     }
@@ -508,9 +507,29 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
                 continue;
         }
         bool tenured = true;
-        for (size_t block = 0; block < f->count; block += 64) {
+        NaObj *previous = NULL;
+        // Match the snapshot's reverse tracing order if the mutator has parked its frames.
+        bool direct = !minor && !snapshot && gc.mutator_stopped && !gc.traced_snapshot_count;
+        for (size_t distance = 0; distance < f->count; distance += 64) {
+            size_t block = direct ? (f->count - 1 - distance) & ~(size_t)63 : distance;
             uint64_t bits = f->bitmap ? f->bitmap[block / 64] : UINT64_MAX;
             if (f->count - block < 64) bits &= (UINT64_C(1) << (f->count - block)) - 1;
+            if (direct && bits == UINT64_MAX) {
+                // Test adjacent tags together so scalar-only groups need no pointer loads.
+                for (size_t i = 64; i; i -= 4) {
+                    const NaValue *group = &f->slots[block + i - 4];
+                    if ((group[0].tag != NA_REF) & (group[1].tag != NA_REF) &
+                            (group[2].tag != NA_REF) & (group[3].tag != NA_REF)) continue;
+                    for (unsigned j = 4; j-- > 0;) {
+                        NaValue v = group[j];
+                        if (v.tag == NA_REF && v.as.p != previous) {
+                            previous = v.as.p;
+                            shade(v, false);
+                        }
+                    }
+                }
+                continue;
+            }
             if (snapshot && bits == UINT64_MAX) {
                 NaObj **out = gc.snapshot + gc.snapshot_count;
                 for (size_t i = 0; i < 64; i++) {
@@ -564,21 +583,32 @@ static void mark_roots(bool minor, bool snapshot) {
     }
 }
 
-static void mark_edges(NaObj *obj, size_t start, size_t end, bool minor) {
+// One child in its first nursery cycle is enough to retain the entire card.
+static inline NaValue mark_edges(NaObj *obj, size_t start, size_t end, bool minor) {
     bool table = obj->kind == MAP || obj->kind == SET;
+    bool remember = minor && obj->generation != gc.generation;
+    NaValue young = na_nil();
     for (size_t i = start; i < end; i++) {
+        NaValue value;
         if (table) {
             Entry entry = obj->data.entries[i];
-            if (entry.hash) { shade(entry.key, minor); shade(entry.value, minor); }
+            if (!entry.hash) continue;
+            shade(entry.key, minor);
+            if (remember && entry.key.tag == NA_REF && entry.key.as.p->generation == gc.generation &&
+                    !entry.key.as.p->state->survived) young = entry.key;
+            value = entry.value;
         } else if (obj->kind == OBJECT) {
             const NaType *type = obj->data.type;
-            if (!type || !type->references || type->references[i / 64] & (UINT64_C(1) << (i % 64))) {
-                NaValue *slot = &((NaValue *)(obj + 1))[i];
-                if (slot->tag == NA_REF)
-                    shade((NaValue){NA_REF, {.p = __atomic_load_n(&slot->as.p, __ATOMIC_ACQUIRE)}}, minor);
-            }
-        } else shade(obj->data.values[i], minor);
+            if (type && type->references && !(type->references[i / 64] & (UINT64_C(1) << (i % 64)))) continue;
+            NaValue *slot = &((NaValue *)(obj + 1))[i];
+            if (slot->tag != NA_REF) continue;
+            value = (NaValue){NA_REF, {.p = __atomic_load_n(&slot->as.p, __ATOMIC_ACQUIRE)}};
+        } else value = obj->data.values[i];
+        shade(value, minor);
+        if (remember && value.tag == NA_REF && value.as.p->generation == gc.generation &&
+                !value.as.p->state->survived) young = value;
     }
+    return young;
 }
 
 static void mark_slice(bool minor) {
@@ -604,7 +634,12 @@ static void mark_slice(bool minor) {
             if (!gc.gray) gc.gray_tail = NULL;
         }
     }
-    mark_edges(obj, start, end, minor);
+    if (minor) {
+        // A queued second-cycle survivor is live. Trace its children as a mature owner.
+        if (obj->state->survived) obj->generation = gc.generation - 1;
+        NaValue young = mark_edges(obj, start, end, true);
+        if (young.tag == NA_REF) remember_edge(obj, start, young);
+    } else mark_edges(obj, start, end, false);
     if (locked) pthread_mutex_unlock(edges_of(obj));
 }
 
@@ -646,29 +681,33 @@ static bool collect_minor(uint64_t deadline) {
     mark_roots(true, false);
     if (deadline && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
     NaObj *remembered = gc.remembered;
-    for (NaObj *r = remembered; r; r = r->state->remembered_next) {
+    gc.remembered = NULL;
+    gc.remembered_epoch++;
+    gc.remembered_work = 0;
+    while (remembered) {
+        NaObj *r = remembered;
+        remembered = r->state->remembered_next;
         if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
         size_t end = (r->kind == MAP || r->kind == SET) ? r->capacity : r->length;
-        // Without a card bitmap every recorded young edge was written within the first 64 slots.
-        if (!r->state->card_words) mark_edges(r, 0, end < 64 ? end : 64, true);
-        for (size_t j = 0; j < r->state->card_words; j++) {
-            uint64_t bits = r->state->dirty_cards[j];
+        size_t words = r->state->card_words ? r->state->card_words : 1;
+        for (size_t j = 0; j < words; j++) {
+            uint64_t bits = r->state->card_words ? r->state->dirty_cards[j] : 1;
+            if (r->state->card_words) r->state->dirty_cards[j] = 0;
             while (bits) {
                 if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
                 size_t start = (j * 64 + (unsigned)__builtin_ctzll(bits)) * 64;
-                if (start < end) mark_edges(r, start, end - start < 64 ? end : start + 64, true);
+                if (start >= end) break;
+                NaValue young = mark_edges(r, start, end - start < 64 ? end : start + 64, true);
+                if (young.tag == NA_REF) remember_edge(r, start, young);
                 bits &= bits - 1;
             }
         }
     }
-    gc.remembered = NULL;
-    gc.remembered_epoch++;
-    gc.remembered_work = 0;
     while (gc.gray) {
         if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
         mark_slice(true);
     }
-    NaObj *candidates = gc.young, *promoted = NULL;
+    NaObj *candidates = gc.young;
     gc.young = NULL;
     gc.nursery_objects = gc.nursery_edges = 0;
     while (candidates) {
@@ -698,50 +737,11 @@ static bool collect_minor(uint64_t deadline) {
             gc.young = obj;
         } else {
             obj->generation = gc.generation - 1;
-            if (!obj->state->no_references && obj->kind != STRING && obj->kind != RANGE) {
-                obj->state->next = promoted;
-                promoted = obj;
-            }
             gc.major_debt += p->stride + sizeof(Slot);
             if (obj->kind == STRING && obj->data.bytes != (char *)(obj + 1))
                 gc.major_debt += obj->string_page ? obj->string_page->stride : obj->length + 1;
             if (obj->kind == ARRAY) gc.major_debt += obj->capacity * sizeof(NaValue);
             if (obj->kind == MAP || obj->kind == SET) gc.major_debt += obj->capacity * sizeof(Entry);
-        }
-    }
-    // Rebuild young edges after deciding which survivors actually tenured.
-    while (remembered || promoted) {
-        bool fresh = !remembered;
-        NaObj *r = fresh ? promoted : remembered;
-        if (fresh) {
-            promoted = r->state->next;
-            r->state->next = NULL;
-        } else remembered = r->state->remembered_next;
-        if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
-        size_t end = (r->kind == MAP || r->kind == SET) ? r->capacity : r->length;
-        size_t words = fresh ? (end + 4095) / 4096 : r->state->card_words ? r->state->card_words : 1;
-        for (size_t word = 0; word < words; word++) {
-            uint64_t dirty = fresh ? UINT64_MAX : r->state->card_words ? r->state->dirty_cards[word] : 1;
-            if (word < r->state->card_words) r->state->dirty_cards[word] = 0;
-            while (dirty) {
-                if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
-                size_t start = (word * 64 + (unsigned)__builtin_ctzll(dirty)) * 64;
-                dirty &= dirty - 1;
-                if (start >= end) break;
-                size_t limit = end - start < 64 ? end : start + 64;
-                for (size_t i = start; i < limit; i++) {
-                    NaValue child;
-                    if (r->kind == MAP || r->kind == SET) {
-                        Entry e = r->data.entries[i];
-                        if (!e.hash) continue;
-                        child = e.key.tag == NA_REF && e.key.as.p->generation == gc.generation ? e.key : e.value;
-                    } else child = r->kind == OBJECT ? ((NaValue *)(r + 1))[i] : r->data.values[i];
-                    if (child.tag == NA_REF && child.as.p->generation == gc.generation) {
-                        remember_edge(r, i, child);
-                        break;
-                    }
-                }
-            }
         }
     }
     gc.stats.minor_cycles++;
@@ -761,10 +761,11 @@ static void begin_major(void) {
     gc.poll_at = gc.assist_at < gc.threshold ? gc.assist_at : gc.threshold;
     gc.major_debt = 0;
     gc.debt = 0;
-    // Copy large stacks contiguously while stopped. The worker traces the
-    // referenced objects in bounded batches after the mutator resumes.
+    // A blocking caller keeps its frames alive and immutable until the worker finishes.
+    // Concurrent collection still needs an owned snapshot before the mutator resumes.
     gc.traced_snapshot_count = 0;
-    mark_roots(false, gc.root_slots > 256);
+    if (gc.mutator_stopped && gc.root_slots > 256) gc.frozen_roots_pending = true;
+    else mark_roots(false, gc.root_slots > 256);
     gc.traced_snapshot_count = gc.snapshot_count;
     pthread_cond_signal(&gc.changed);
     uint64_t ns = clock_ns(CLOCK_MONOTONIC) - start;
@@ -801,6 +802,12 @@ static void *gc_worker(void *unused) {
     (void)unused;
     pthread_mutex_lock(&gc.lock);
     while (!gc.stopping) {
+        if (gc.frozen_roots_pending) {
+            uint64_t start = clock_ns(CLOCK_MONOTONIC);
+            mark_roots(false, false);
+            gc.frozen_roots_pending = false;
+            gc.stats.worker_gc_ns += clock_ns(CLOCK_MONOTONIC) - start;
+        }
         if (gc.phase == MARK && !gc.gray && !gc.snapshot_count) {
             gc.handshake = true;
             pthread_cond_broadcast(&gc.changed);
@@ -988,14 +995,22 @@ void na_collect(bool major) {
     pthread_mutex_lock(&gc.lock);
     // Only this application thread mutates fields. It stays here until the worker is idle.
     gc.mutator_stopped = true;
+    bool rescan_roots = gc.phase == MARK;
+    // An earlier asynchronous cycle still needs the roots as they stand at this call.
+    if (rescan_roots && gc.root_slots > 256) {
+        gc.frozen_roots_pending = true;
+        gc.handshake = false;
+        pthread_cond_signal(&gc.changed);
+        rescan_roots = false;
+    }
     bool started = false;
     for (;;) {
         while (gc.phase != IDLE) {
-            if (gc.phase == MARK && !gc.gray && !gc.snapshot_count) {
+            if (gc.phase == MARK && !gc.gray && !gc.snapshot_count && !gc.frozen_roots_pending) {
                 uint64_t start = clock_ns(CLOCK_MONOTONIC);
                 uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
-                // An earlier asynchronous cycle may have seen different roots.
-                finish_mark(!started);
+                finish_mark(rescan_roots);
+                rescan_roots = false;
                 record_pause(start, cpu_start, false);
             } else pthread_cond_wait(&gc.changed, &gc.lock);
         }

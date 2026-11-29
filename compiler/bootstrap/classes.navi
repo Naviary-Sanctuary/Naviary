@@ -1,0 +1,85 @@
+// The Basic Class and Method Chaining examples in spec/README.md.
+
+class Person(
+    name: string
+    mut age: int
+    email: string?
+) {
+    constructor(name: string, age: int, email: string?) {
+        this.name = name
+        this.age = age
+        this.email = email
+    }
+
+    func greet() -> string { "Hello, I'm {this.name}" }
+
+    protected func birthday() { this.age += 1 }
+
+    static func create(name: string) -> Person { Person(name, 0, nil) }
+}
+
+class StringBuilder(mut buffer: string) {
+    func append(text: string) -> StringBuilder {
+        this.buffer += text
+        this
+    }
+    func appendLine(text: string) -> StringBuilder {
+        this.buffer += text + "\n"
+        this
+    }
+    func toString() -> string { this.buffer }
+}
+
+class Family(mut parent: Person, siblings: Family[]) {
+    constructor(name: string) {
+        this.parent = Person::create(name)
+    }
+    func replace(name: string) {
+        this.parent = Person::create(name)
+        this.siblings.append(Family(this.parent))
+    }
+}
+
+func family() -> Family {
+    const first = Family("Robin")
+    first.siblings.append(first)
+    first
+}
+
+class Band {
+    private mark: string
+    protected code: int
+    func label() -> string { "{this.mark}{this.code}" }
+}
+
+class Tag(value: string) {
+    constructor(value: i8) { this.value = "small" }
+    constructor(value: i16) { this.value = "short" }
+    constructor(prefix: string) { this.value = prefix + " tag" }
+}
+
+func main() {
+    const person = Person(age: 30, name: "Alice")
+    const anonymous = Person::create("Anonymous")
+    print(person.greet())
+    print(anonymous.greet())
+    print(StringBuilder("").append("Hello").append(" ").append("World").appendLine("!").toString())
+
+    const nest = family()
+    const other = Family("Rio")
+    let index = 0
+    while index < 1500 {
+        if index == 750 { nest.replace("Kiwi") }
+        Family(toString(index))
+        index += 1
+    }
+    print(nest.siblings[0].siblings[1].parent.greet())
+    let missing: Person?
+    print(missing == nil)
+    print(other.siblings.length())
+    print(Band(code: 3, mark: "B").label())
+    print(Tag(127).value)
+    print(Tag(128).value)
+    print(Tag("wing").value)
+    print(Tag(value: "primary").value)
+}

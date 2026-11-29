@@ -171,6 +171,22 @@ int main(int argc, char **argv) {
     memset(root, 0, sizeof root);
     na_collect(true);
     assert(na_stats().objects == 0);
+    // A promoting map can retain a newborn key in one entry and a newborn value in another.
+    root[0] = na_map();
+    root[1] = na_string("older key", 9);
+    root[2] = na_string("older value", 11);
+    na_collect(false);
+    na_set_index(root[0], root[1], na_string("new value", 9));
+    na_set_index(root[0], na_string("new key", 7), root[2]);
+    root[1] = root[2] = na_nil();
+    na_collect(false);
+    na_collect(false);
+    assert(na_stats().objects == 5);
+    assert(!strcmp(na_string_cstr(na_index(root[0], na_string("older key", 9))), "new value"));
+    assert(!strcmp(na_string_cstr(na_index(root[0], na_string("new key", 7))), "older value"));
+    root[0] = na_nil();
+    na_collect(true);
+    assert(na_stats().objects == 0 && na_stats().bytes == 0);
     // Entire young pages die between partial pages containing different surviving slots.
     size_t collected = na_stats().collected;
     for (int i = 0; i < 512; i++) {
@@ -431,6 +447,23 @@ int main(int argc, char **argv) {
     NaFrame raw_frame;
     NaLocalFrame caller, callee;
     na_enter(&raw_frame, shared, STACK_ROOTS, NULL);
+    // During an async-to-sync handoff the only surviving root moves into a raw frame.
+    // The explicit major cycle must also discard every reference from the previous snapshot.
+    for (int pass = 0; pass < 3; pass++) {
+        NaValue old = na_object(NULL, 0, 0);
+        for (size_t i = 0; i < STACK_ROOTS; i++) shared[i] = old;
+        NaValue parent = na_object(NULL, 0, 1);
+        NaValue child = na_object(NULL, 0, 1);
+        na_set_field(child, 0, na_int(pass));
+        na_set_field(parent, 0, child);
+        na_request_major();
+        memset(shared, 0, STACK_ROOTS * sizeof *shared);
+        shared[STACK_ROOTS - 1] = parent;
+        na_collect(true);
+        assert(na_stats().objects == 2);
+        assert(na_field(na_field(shared[STACK_ROOTS - 1], 0), 0).as.i == pass);
+    }
+    memset(shared, 0, STACK_ROOTS * sizeof *shared);
     na_enter_local(&caller, frozen, STACK_ROOTS, NULL);
     for (size_t i = 0; i < STACK_ROOTS; i++) {
         frozen[i] = na_object(NULL, 0, 1);
