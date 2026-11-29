@@ -17,6 +17,18 @@ The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and 
 
 ## Current verification results
 
+At `fcc38c98`, local ARM64 macOS and Linux passed all three rounds using debug, release and clean release builds. Each round passed 64 Rust tests, the public suite of 138 with both compilers, 503 invalid-source checks, package resolution, runtime tests, C host tests and the short service's checksum and memory reclamation. Three self-hosted stages produced byte-identical C and native binaries. [Local evidence](measurements/bootstrap-fcc38c98.zip) · [Reproduce three rounds](../compiler/tests/verify.sh)
+
+On the native GitHub runners, 6 of six hosts completed all three 64-bit functional rounds. The run recorded 540 graph samples, 18 Naviary services, 18 Go services and 0 additional PE32 heap processes. Individual Naviary services met all pause limits in 3/18 runs. [Native run](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46307500272) · [Raw logs, independently checked measurements and stage inventories](measurements/native-gc-46307500272.zip)
+
+The separate PE32 step on Windows x86-64 ended in `failure`. Both front ends passed all 138 probes in 0/3 rounds. The job recorded byte equality for 1/3 bootstrap passes and 0/3 additional DLL passes. The PE32 CLI passed 138/138 in the first round. The standalone compiler correctly rejected an unsupported variadic C parameter and printed `int[]`, the 32-bit canonical spelling of `i32[]`. The fixture expected `i32[]`. [Windows job](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46307500272/job/141486102585)
+
+The separate macOS differential suite ran 209 cases three times. All 558 accepted-program pairs and 69 expected rejections matched, including the 46 previously retained root cases at three thresholds. It also checked differences in live representation size before collection.
+
+The Rust emitter now reuses scalar slots at the end of each lifetime and handles long left-associated expressions with the default debug test stack. Large frames with simultaneously live values retain their heap fallback. The standalone compiler clears expired temporary and local GC roots while retaining captured and deferred values. [Native regression tests](../compiler/tests/native.rs) · [Standalone root fixture](../compiler/bootstrap/root_lifetimes.navi)
+
+### Earlier 49848070 verification
+
 On `49848070`, the release build passed all three functional rounds on 5 of six native 64-bit hosts. The following jobs ended during the functional verification step and skipped their performance samples: ubuntu-24.04-arm. On the completed hosts, Unix ran 63 Rust tests per round and Windows ran 62. Every completed round passed all 138 public probes with both compiler frontends. The standalone stages compiled their three Naviary source modules and matched the seed on 483 diagnostic fixtures, malformed UTF-8 and package resolution. The official execution recorded 6 additional PE32 heap program runs. [Qualification run](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46300842716/attempts/1) · [Raw observations and independent check](measurements/native-gc-46300842716.zip)
 
 A separate Ubuntu 24.04 ARM64 release run completed all 138 standalone probes and the fixture suite with the same compiler revision. The public job log ended without naming the failing fixture, so the cause of that hosted failure is unresolved.
