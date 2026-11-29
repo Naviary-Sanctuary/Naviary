@@ -303,6 +303,26 @@ int main(int argc, char **argv) {
     na_collect(true);
     assert(na_string_pool_capacity() == 0 && na_stats().bytes == 0);
 
+    // Seek in both directions across UTF-8 continuation bytes and the embedded NUL.
+    const char alphabet[] = "A¢새🦜\0";
+    const unsigned boundaries[] = {0, 1, 3, 6, 10, 11};
+    char repeated[11 * 127];
+    for (size_t i = 0; i < 127; i++) memcpy(repeated + i * 11, alphabet, 11);
+    root[0] = na_string(repeated, sizeof repeated);
+    na_request_major();
+    for (size_t i = 0; i < 5 * 127; i++) {
+        size_t positions[] = {i, 5 * 127 - 1 - i, i * 137 % (5 * 127)};
+        for (size_t j = 0; j < 3; j++) {
+            size_t pos = positions[j] % 5;
+            root[1] = na_index(root[0], na_int((int64_t)positions[j]));
+            assert(na_equal(root[1], na_string(alphabet + boundaries[pos], boundaries[pos + 1] - boundaries[pos])));
+        }
+        if (!(i % 32)) na_safepoint();
+    }
+    memset(root, 0, sizeof root);
+    na_collect(true);
+    assert(na_stats().bytes == 0);
+
     // A mature array can retain a young edge before it grows enough to need cards.
     root[0] = na_array(NULL, 0);
     root[1] = na_range(na_int(7), na_int(9), true);

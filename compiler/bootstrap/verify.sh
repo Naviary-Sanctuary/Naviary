@@ -23,9 +23,9 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in flock width classes strings; do
+for sample in flock width classes strings optionals; do
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
-    if [ "$sample" = classes ]; then
+    if [ "$sample" = classes ] || [ "$sample" = optionals ]; then
         NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
         grep -Eq 'major=[1-9][0-9]*' "$work/seed-gc"
     else
@@ -35,13 +35,20 @@ for sample in flock width classes strings; do
     "$work/stage3" < "$base/$sample.navi" > "$work/$sample.c"
     "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
         "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/$sample"
-    if [ "$sample" = classes ]; then
+    if [ "$sample" = classes ] || [ "$sample" = optionals ]; then
         NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
         grep -Eq 'major=[1-9][0-9]*' "$work/bootstrap-gc"
     else
         "$work/$sample" > "$work/actual"
     fi
     cmp "$work/expected" "$work/actual"
+    if [ "$sample" = optionals ]; then
+        NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc"
+        NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc"
+        grep -Eq 'minor=[1-9][0-9]*' "$work/seed-gc"
+        grep -Eq 'minor=[1-9][0-9]*' "$work/bootstrap-gc"
+        cmp "$work/expected" "$work/actual"
+    fi
 done
 
 "${NAVIARY_PYTHON:-python3}" "$base/check_diagnostics.py" "$seed_compiler" "$work/stage3" "$work"
@@ -88,7 +95,7 @@ echo "Stages 1, 2 and 3 produced identical C and native binaries. All native sam
 mkdir -p "$work/src/nest" "$work/reference-run" "$work/bootstrap-run"
 cat > "$work/src/nest/bird.nv" <<'NAVI'
 export class Bird(name: string) {}
-export const count: int = 20
+export const count = 20
 func secret() -> int { 1 }
 func tone() -> string { "green" }
 export { tone };

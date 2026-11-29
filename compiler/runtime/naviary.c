@@ -100,8 +100,9 @@ static void transfer_task(bool finished);
 typedef struct { uint64_t hash; NaValue key, value; } Entry;
 typedef struct {
     NaObj *next, *remembered_next;
-    uint64_t remembered_epoch;
-    size_t cursor, card_words;
+    union { uint64_t remembered_epoch; atomic_bool string_cursor_busy; };
+    union { size_t cursor, string_index; };
+    union { size_t card_words, string_offset; };
     uint64_t *dirty_cards;
     bool survived;
 } Slot;
@@ -303,6 +304,7 @@ static NaObj *allocate(enum Kind kind, size_t extra) {
     gc.nursery_objects++;
     gc.stats.objects++;
     if (kind != STRING) return obj;
+    atomic_init(&obj->state->string_cursor_busy, false);
     // String storage includes the trailing NUL in every allocation class.
     obj->length = extra - 1;
     if (!external_string) obj->data.bytes = (char *)(obj + 1);
@@ -1534,10 +1536,48 @@ NaValue na_index(NaValue container, NaValue key) {
     if (obj->kind == STRING) {
         const char *s = obj->data.bytes;
         if (obj->capacity == obj->length) return na_string(s + i, 1);
-        size_t offset = 0;
-        uint32_t cp;
-        while (i--) offset += utf8_read((const unsigned char *)s + offset, obj->length - offset, &cp);
-        return na_string(s + offset, utf8_read((const unsigned char *)s + offset, obj->length - offset, &cp));
+        size_t index = 0, offset = 0;
+        if (obj->capacity - i < i) { index = obj->capacity; offset = obj->length; }
+        // The input has already been validated. Start at the nearest known scalar boundary.
+        bool cached = !atomic_exchange_explicit(&obj->state->string_cursor_busy, true, memory_order_acquire);
+        if (cached) {
+            size_t saved = obj->state->string_index;
+            if ((saved < i ? i - saved : saved - i) < (index < i ? i - index : index - i)) {
+                index = saved;
+                offset = obj->state->string_offset;
+            }
+        }
+        // A lead byte counts one scalar. Skip full words for distant forward and backward seeks.
+        while ((index < i ? i - index : index - i) >= 32) {
+            bool forward = index < i;
+            size_t block = forward ? offset : offset - 32;
+            unsigned starts = 32;
+            for (size_t j = 0; j < 32; j += sizeof(uint64_t)) {
+                uint64_t word;
+                memcpy(&word, s + block + j, sizeof word);
+                starts -= (unsigned)__builtin_popcountll(word & ~(word << 1) & UINT64_C(0x8080808080808080));
+            }
+            index = forward ? index + starts : index - starts;
+            offset = forward ? block + 32 : block;
+            while (((unsigned char)s[offset] & 0xc0) == 0x80) offset++;
+        }
+        while (index < i) {
+            unsigned lead = (unsigned char)s[offset];
+            offset += 1 + (lead >= 0xc0) + (lead >= 0xe0) + (lead >= 0xf0);
+            index++;
+        }
+        while (index > i) {
+            do { offset--; } while (((unsigned char)s[offset] & 0xc0) == 0x80);
+            index--;
+        }
+        unsigned lead = (unsigned char)s[offset];
+        size_t width = 1 + (lead >= 0xc0) + (lead >= 0xe0) + (lead >= 0xf0);
+        if (cached) {
+            obj->state->string_index = i;
+            obj->state->string_offset = offset;
+            atomic_store_explicit(&obj->state->string_cursor_busy, false, memory_order_release);
+        }
+        return na_string(s + offset, width);
     }
     na_fail("value cannot be indexed");
 }

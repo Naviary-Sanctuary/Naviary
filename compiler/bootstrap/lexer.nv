@@ -11,7 +11,7 @@ export func lex(path: string) {
     if path != "" {
         source = match readFile(path) {Ok(text) => text, Err(reason) => panic(path + ": " + reason)}
     }
-    const operators = " -> => == != <= >= && || :: := ?? ** << >> >>> += -= *= /= %= **= &= |= ^= <<= >>= >>>= "
+    const operators = " -> => == != <= >= && || :: := ?? ?. ** << >> >>> += -= *= /= %= **= &= |= ^= <<= >>= >>>= "
     const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
     let i = 0
     let word = ""

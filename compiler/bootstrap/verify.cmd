@@ -24,7 +24,7 @@ for %%S in (1 2 3) do (
     call :stage %%S
     if errorlevel 1 goto done
 )
-for %%S in (flock width classes strings) do (
+for %%S in (flock width classes strings optionals) do (
     "%compiler%" build %%S.navi -o "%work%\reference.exe"
     if errorlevel 1 goto done
     "%work%\stage3.exe" < %%S.navi > "%work%\sample.c"
@@ -33,12 +33,22 @@ for %%S in (flock width classes strings) do (
     if errorlevel 1 goto done
     setlocal
     if "%%S"=="classes" set "NAVIARY_GC_THRESHOLD=1"
+    if "%%S"=="optionals" set "NAVIARY_GC_THRESHOLD=1"
     "%work%\reference.exe" > "%work%\expected"
     if errorlevel 1 goto done
     "%work%\sample.exe" > "%work%\actual"
     if errorlevel 1 goto done
     "%compare%" %binary% "%work%\expected" "%work%\actual" > nul
     if errorlevel 1 goto done
+    if "%%S"=="optionals" (
+        set "NAVIARY_GC_THRESHOLD=16K"
+        "%work%\reference.exe" > "%work%\expected"
+        if errorlevel 1 goto done
+        "%work%\sample.exe" > "%work%\actual"
+        if errorlevel 1 goto done
+        "%compare%" %binary% "%work%\expected" "%work%\actual" > nul
+        if errorlevel 1 goto done
+    )
     endlocal
 )
 if not defined NAVIARY_PYTHON set "NAVIARY_PYTHON=python"

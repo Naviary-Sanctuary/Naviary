@@ -1,0 +1,14 @@
+left operand of ?? must be optional	left operand of ?? must be optional	func main(){print(false ?? true)}
+left operand of ?? must be optional	left operand of ?? must be optional	func main(){print(0 ?? 4)}
+incompatible types int and string	incompatible types int and string	func main(){let n:int?;print(n??"none")}
+integer literal exceeds i8	integer literal out of range for i8	func main(){let n:i8?;print(n??128)}
+incompatible types void and nil	incompatible types void and nil	class Bird {func quiet(){}} func main(){let x:Bird?;print(x?.quiet())}
+incompatible types void and nil	incompatible types void and nil	class Bird {func quiet(){}} func main(){let x:Bird?;print(x?.quiet()??42)}
+assignment requires a mutable variable	assignment requires a mutable variable or array index	class Bird(mut age:int) {} func main(){let b:Bird?;b?.age=3}
+has no field 'wings'	unknown field wings	class Bird {} func main(){let b:Bird?;print(b?.wings)}
+is inaccessible	inaccessible method wing	class Bird {private func wing()->int{1}} func main(){let b:Bird?;print(b?.wing())}
+operator '!=' does not accept	optional access requires an optional receiver	class Bird(name:string) {} func main(){print(Bird("x")?.name)}
+cannot infer value type	optional access requires an optional receiver	func main(){print(nil?.length())}
+has no method	unknown variable )	func main(){let n:int?;print(n?.trim())}
+expected int, found string	expected int, found string	func main(){let n:string?;print(n?.at("bad"))}
+expected i8, found i16	expected i8, found i16	func main(){let n:i8?;let m:i16=128;let z:i8=n??m;print(z)}

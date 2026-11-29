@@ -1,3 +1,5 @@
+const bandMatrix = [[1,2],[3,4]]
+const optionalBands = [nil,7]
 const limit: i32 = 2147483647
 const edge: i32[] = [1, -2147483648]
 
@@ -7,6 +9,9 @@ func flock() -> i32[] {[1, -2]}
 func echo(value: i32) -> i32 {return value}
 
 func main() {
+    print(bandMatrix[1][0])
+    print(optionalBands[0]==nil)
+
     let n: i32 = 1
     n = -2147483648
     let values: i32[][] = [[2]]

@@ -1,0 +1,57 @@
+// Nil coalescing and optional member access evaluate each receiver exactly once.
+class Bird(name: string, mut mate: Bird?) {
+    func greet(who: string) -> string { "{this.name}:{who}" }
+    func quiet() {}
+}
+
+class Aviary(mut visits: int, mut bird: Bird?) {
+    func admit(name: string) {
+        this.bird = Bird(name, Bird(name + " mate"))
+    }
+    func current() -> Bird? {
+        this.visits += 1
+        this.bird
+    }
+    func label() -> string {
+        this.visits += 10
+        "guest"
+    }
+    func fallback() -> Bird {
+        this.visits += 100
+        Bird("fallback")
+    }
+}
+
+func main() {
+    let zero: int? = 0
+    let flag: bool? = false
+    let name: string? = ""
+    print(zero ?? 9)
+    print(flag ?? true)
+    print((name ?? "unused").length())
+    print(nil ?? nil ?? 42)
+
+    const house = Aviary(0)
+    print(house.current()?.greet(house.label()) ?? "empty")
+    house.current()?.quiet()
+    print(house.visits)
+    house.bird = Bird("Rio", Bird("Robin"))
+    print(house.current()?.greet(house.label()))
+    print(house.current()?.mate?.name?.toUpper() ?? "absent")
+    print(house.current()?.mate?.name?.length() ?? 0)
+    house.current()?.quiet()
+    print(house.visits)
+    const kept = house.current()?.mate ?? house.fallback()
+    house.bird = nil
+    let index = 0
+    while index < 2600 {
+        if index == 1300 { house.admit("Kiwi") }
+        Bird(toString(index))
+        index += 1
+    }
+    print(house.current()?.mate?.name ?? "missing")
+    house.bird = nil
+    print(kept.name)
+    print((house.current()?.mate ?? house.fallback()).name)
+    print(house.visits)
+}
