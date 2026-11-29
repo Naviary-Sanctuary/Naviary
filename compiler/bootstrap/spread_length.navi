@@ -1,4 +1,4 @@
-func fixed(a:int,b:int)->int {a+b}
+func fixed<T>(a:T,b:T)->T {b}
 func main() {
     let inputs=[1]
     print(fixed(...inputs))

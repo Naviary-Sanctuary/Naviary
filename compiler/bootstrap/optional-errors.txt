@@ -30,3 +30,5 @@ operator '+' does not accept int? and int	expected $number, found int?	func main
 operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?;while x==nil{break};print(x+1)}
 operator '+' does not accept int? and int	expected $number, found int?	func main(){let x:int?;while x==nil{x=3};x=nil;print(x+1)}
 operator '+' does not accept int? and int	expected $number, found int?	func main(){let n:int?=2;while n!=nil {let values=[n];print(values[0]+1);n=nil}}
+operator '+' does not accept int? and int	expected $number, found int?	class B{func add(a:int,b:int)->int{a+b}}func main(){let x:int?=5;const b:B?=B();if x!=nil{print((({x=nil;1} |> {print(x+2);b}?.add(2))??0))}}
+operator '+' does not accept int? and int	expected $number, found int?	class B{func add(a:int,b:int)->int{a+b}}func main(){let x:int?=5;const b=B();print(({x+1} |> {if x==nil{return};b}.add(2)))}

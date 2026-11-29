@@ -129,6 +129,19 @@ func main() {
         const adjusted = if step == 0 {normalized+1} else {break}
         print(adjusted)
     }
+    let order = 0
+    let guest: Bird? = kept
+    const present = ({order=order*10+1; "guest"} |> {order=order*10+2; guest}?.greet())
+    if (present ?? "missing") != kept.name+":guest" || order != 12 {panic("optional pipeline order")}
+    const absent = ({guest=nil; order=order*10+3; "nobody"} |> {order=order*10+4; guest}?.greet())
+    if absent != nil || order != 1234 {panic("optional pipeline input ran out of order")}
+    let choices: Map<string,int>? = Map::new<string,int>{"first":7}
+    if (("first" |> choices?.get()) ?? 0) != 7 {panic("optional map call")}
+    let writes = 0
+    "second" |> choices?.set({writes+=1; 8})
+    choices = nil
+    "third" |> choices?.set({writes+=1; 9})
+    if writes!=1 {panic("optional pipeline evaluated an argument on nil")}
     print(kept.name)
     print((house.current()?.mate ?? house.fallback()).name)
     print(house.visits)

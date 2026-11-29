@@ -17,6 +17,7 @@ func retain<T:Named>(bird:T)->T {
     bird
 }
 func twice(x:int)->int{x*2}
+func retainFirst<T>(value:T)->func(T)->T{(other:T)=>value}
 func main() {
     print(library.Methods::identity<int>(4))
     print(Calls::identity("inferred"))
@@ -34,6 +35,21 @@ func main() {
     print(apply(4,twice))
     print(first(...["flight","nest"]))
     print(grouped(other:3,head:"wing").0)
+    let count:int?=5
+    if count!=nil {
+        print(grouped(count+1,{count=nil;2}).0)
+        print(count??9)
+    }
+    const observed=(n:int)=>{print(n);[n]}
+    print(grouped(...observed(1),...observed(2)).1)
+    print((3 |> grouped(...observed(4))).1)
+    const job=async grouped(...observed(5),...observed(6))
+    print(job.await().1)
+    print(Calls::identity(...[7]))
+    print(8 |> retainFirst(9))
+    const narrow:i8=10
+    print(first(...[narrow],128)+127)
+    print(identity(grouped<int,string>(11,"nest")).1)
     print(kind<int>(5))
     print(kind<string>(5))
 }

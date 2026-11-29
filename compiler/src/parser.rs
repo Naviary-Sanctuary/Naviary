@@ -1049,7 +1049,7 @@ impl<'s> Parser<'s> {
                     };
                     continue;
                 }
-                let right = self.expr(if op == "|>" {
+                let mut right = self.expr(if op == "|>" {
                     17
                 } else if priority == 1 || op == "**" || op == "??" {
                     priority
@@ -1058,6 +1058,22 @@ impl<'s> Parser<'s> {
                 })?;
                 if op == "|>" {
                     let call_span = right.span;
+                    // Pull the terminal member out of the parser-created optional guard.
+                    // The native call evaluates the pipeline input before this receiver.
+                    let mut receiver = None;
+                    if let ExprKind::Block(body) = &mut right.kind
+                        && let [Stmt::Bind(binding), Stmt::Expr(guard)] = body.as_mut_slice()
+                        && binding.name.starts_with("$optional")
+                        && let ExprKind::If(_, present, _) = &mut guard.kind
+                        && let [Stmt::Expr(member)] = present.as_mut_slice()
+                    {
+                        let target = std::mem::replace(&mut member.kind, ExprKind::Nil);
+                        let Stmt::Bind(binding) = body.swap_remove(0) else {
+                            unreachable!()
+                        };
+                        receiver = Some(Box::new(binding));
+                        right.kind = target;
+                    }
                     let (target, types, mut args) = match right.kind {
                         ExprKind::Call(f, types, args) => (f, types, args),
                         kind => (
@@ -1070,7 +1086,7 @@ impl<'s> Parser<'s> {
                         ),
                     };
                     args.insert(0, (None, left));
-                    ExprKind::PipeCall(target, types, args)
+                    ExprKind::PipeCall(target, types, args, receiver)
                 } else {
                     ExprKind::Binary(op.into(), Box::new(left), Box::new(right))
                 }

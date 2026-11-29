@@ -626,6 +626,15 @@ impl Resolver {
             }
             return Ok(());
         }
+        let mut inner;
+        let locals = if let ExprKind::PipeCall(_, _, _, Some(binding)) = &mut e.kind {
+            self.expr(binding.value.as_mut().unwrap(), locals, types)?;
+            inner = locals.clone();
+            inner.insert(binding.name.clone());
+            &inner
+        } else {
+            locals
+        };
         match &mut e.kind {
             ExprKind::TypeOp(value, ty, _) => {
                 self.ty(ty, types)?;
@@ -660,7 +669,7 @@ impl Resolver {
                 }
                 Ok(())
             }
-            ExprKind::Call(callee, args, values) | ExprKind::PipeCall(callee, args, values) => {
+            ExprKind::Call(callee, args, values) | ExprKind::PipeCall(callee, args, values, _) => {
                 self.expr(callee, locals, types)?;
                 args.iter_mut().try_for_each(|t| self.ty(t, types))?;
                 values

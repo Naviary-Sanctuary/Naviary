@@ -371,6 +371,8 @@ _   // Wildcard: match x { _ => "default" }
 ... // Variadic arguments, spread: func(...args), [...arr]
 ```
 
+A positional spread supplies its array elements in order. Generic calls infer type arguments from the element type. A call checks the expanded argument count at runtime when the length is unknown during compilation.
+
 #### Operator Precedence
 
 ```naviary
@@ -966,6 +968,8 @@ getData()
 ```
 
 An immediately following arithmetic operation on a bare pipeline target applies to the result, so `1 |> double + 2` means `(1 |> double) + 2`. For an ordinary function with arguments, the pipeline inserts the input first. A curried one-argument function may instead return the next callable, which is applied to the input in the curried form.
+
+A pipeline evaluates its input once, then evaluates the call target. In `input |> receiver?.method(arg)`, a nil receiver yields nil and skips `arg` and the call. A present receiver receives the saved input first, followed by the explicit arguments in source order. Changes made by the input are visible when evaluating the receiver.
 
 #### Pipeline Operator Rules
 

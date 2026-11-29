@@ -218,7 +218,12 @@ pub enum ExprKind {
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Type>, Vec<(Option<String>, Expr)>),
-    PipeCall(Box<Expr>, Vec<Type>, Vec<(Option<String>, Expr)>),
+    PipeCall(
+        Box<Expr>,
+        Vec<Type>,
+        Vec<(Option<String>, Expr)>,
+        Option<Box<Binding>>,
+    ),
     Member(Box<Expr>, MemberAccess),
     Index(Box<Expr>, Box<Expr>),
     If(Box<Expr>, Block, Block),

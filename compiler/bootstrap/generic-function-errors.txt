@@ -30,3 +30,6 @@ expected expression, found ";"	expected call after type arguments	class B{static
 expected expression, found ";"	expected call after type arguments	class B{func id<T>(x:T)->T{x}}func main(){const g=B().id<int>;print(g(3))}
 unknown type 'A'	unknown type A	class B<A>{static func id(x:A)->A{x}}func main(){print(1)}
 function main: int does not satisfy constraint	type argument does not satisfy its constraint	interface Named{func name()->string}class B{static func id<T:Named>(x:T)->T{x}}func main(){print(B::id<int>(3))}
+empty array requires an element type	empty array requires an element type	func select<T>(a:T,b:T)->T{a}func main(){const n:int=select(...[]);print(n)}
+spread requires an array	spread requires an array	func select<T>(a:T,b:T)->T{a}func main(){print(select(...1))}
+too many arguments before spreading	wrong argument count for select or no matching parameter list	func select<T>(a:T,b:T)->T{a}func main(){const rest:int[]=[];print(select(1,2,3,...rest))}

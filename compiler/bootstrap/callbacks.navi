@@ -9,6 +9,7 @@ func positive(n:int)->bool {n>0}
 func plus(a:int,b:int)->int {a+b}
 func total(n:int,...items:int)->int {n+items.sum()}
 func length(items:string[])->int {items.length()}
+class Group<T>(item:T) {func count(items:T[])->int {items.length()}}
 func make()->func(int)->int {Counter::twice}
 const initial:func(int)->int=Counter::twice
 
@@ -25,6 +26,12 @@ func main() {
     print(items |> filter(positive) |> map(initial) |> reduce(plus,1))
     print(3 |> make())
     print([] |> length)
+    let count:int?=2
+    print(({if count==nil{return};[]} |> {print(count+1);length}))
+    print(({count+1} |> {count=nil;counter}.add))
+    print(count??9)
+    let last:int?=5
+    if last!=nil {print(({last=nil;[nil,2]} |> Group(last).count))}
     let packed:func(int,int[])->int=total
     print(packed(2,[3,4]))
     let entries=items.enumerate()

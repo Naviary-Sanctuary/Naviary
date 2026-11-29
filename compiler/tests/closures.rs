@@ -228,3 +228,60 @@ fn optional_narrowing_checks_reachable_loop_edges() {
         "2\n3\n4\n4\n6\n4\n2\n3\n4\n11\n11\n11\ntrue\ntrue\ntrue\n11\n4\n8\n"
     );
 }
+
+#[test]
+fn pipelines_check_the_input_before_the_receiver_and_conditional_arguments() {
+    let dir = BuildDir::create(&env::temp_dir()).unwrap();
+    let path = dir.path().join("pipeline.navi");
+    let declarations = r#"
+        class B {func add(a:int,b:int)->int{a+b} func take(a:int[])->int{a.length()}}
+        class Cage<T>(v:T){func count(items:T[])->int{items.length()}}
+        func choose<T>(a:T,b:T)->T{a}
+    "#;
+    fs::write(
+        &path,
+        format!(
+            r#"{declarations}
+        func main() {{
+          let x:int?=4; const b=B(); const maybe:B?=b; const empty:B?=nil;
+          if x!=nil {{print((x+1 |> {{x=nil;maybe}}?.add(2))??0)}}
+          print(({{if x==nil{{x=4}};[]}} |> {{maybe}}?.take())??2)
+          x=4; if x!=nil {{ print(({{x=nil;[]}} |> Cage(x).count)) }}
+          let trace=0;
+          print(({{trace=1;1}} |> {{trace=trace*10+2;empty}}?.add({{trace=99;1}}))??0);
+          print(trace);
+          let narrow:i8=2; print((if true {{200}} else {{201}}) |> choose(narrow))
+        }}
+    "#
+        ),
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_naviary"))
+        .arg("run")
+        .arg(&path)
+        .env("NAVIARY_GC_THRESHOLD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "7\n0\n0\n0\n12\n200\n"
+    );
+    for call in [
+        "{x=nil;1} |> {print(x+2);b}.add(2)",
+        "{x=nil;1} |> {print(x+2);maybe}?.add(2)",
+        "{x+1} |> {x=nil;maybe}?.add(x+2)",
+        "{x=nil;1} |> maybe?.add(2);print(x+2)",
+    ] {
+        fs::write(&path,format!("{declarations} func main(){{let x:int?=4;const b=B();const maybe:B?=b;if x!=nil{{{call}}}}}")).unwrap();
+        let diagnostic = compiler::modules::check(&path).err().expect(call);
+        assert!(
+            diagnostic.contains("operator '+' does not accept int? and int"),
+            "{diagnostic}"
+        );
+    }
+}

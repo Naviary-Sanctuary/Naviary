@@ -6,6 +6,7 @@ mod closures;
 use crate::ast::{self, *};
 use crate::numeric::Numeric;
 use closures::{CapturedBindings, Closure, Inference};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::{cell::RefCell, rc::Rc};
 
@@ -185,32 +186,38 @@ struct Arguments<'a> {
     expected: Option<&'a Type>,
 }
 
+#[derive(Default)]
 struct Checker<'a> {
+    projected_input: Option<(usize, Option<Type>, Scope)>,
     parameter_tests: HashSet<usize>,
     reified: HashMap<usize, Vec<Type>>,
     known_tests: HashSet<usize>,
     record_targets: HashSet<Type>,
     initialized_prefix: HashMap<usize, usize>,
-    enums: &'a BTreeMap<String, Vec<(String, String)>>,
+    enums: Cow<'a, BTreeMap<String, Vec<(String, String)>>>,
     patterns: HashMap<usize, Type>,
     inference: RefCell<Inference>,
     closures: HashMap<usize, Closure>,
     bound_methods: HashMap<usize, Target>,
     immutable_reads: HashSet<usize>,
-    boxed: HashSet<usize>,
-    functions: HashMap<&'a str, &'a Function>,
-    declarations: HashMap<&'a str, &'a Class>,
-    classes: BTreeMap<String, Layout>,
+    boxed: Cow<'a, HashSet<usize>>,
+    functions: Cow<'a, HashMap<&'a str, &'a Function>>,
+    declarations: Cow<'a, HashMap<&'a str, &'a Class>>,
+    classes: Cow<'a, BTreeMap<String, Layout>>,
     types: HashMap<usize, Type>,
     spread_widths: HashMap<usize, Vec<Option<Numeric>>>,
     intermediate_widths: HashMap<usize, Numeric>,
     calls: HashMap<usize, Call>,
     fields: HashMap<usize, usize>,
-    globals: Vars,
+    globals: Cow<'a, Vars>,
 }
 
 #[derive(Clone, Default)]
 struct Scope {
+    // Only a private signature lookup may recover from provisional expression errors.
+    project_receiver: bool,
+    prepared_input: Option<(usize, Type)>,
+
     origins: HashMap<String, (usize, usize)>,
     non_nil: HashSet<usize>,
     // Traditional if-branch refinements also exclude optional-only operations.
@@ -248,27 +255,8 @@ struct LoopCheck {
 pub fn check(ast: ast::Program) -> Checked<Program> {
     let ast = Box::new(ast);
     let mut checker = Checker {
-        parameter_tests: HashSet::new(),
-        reified: HashMap::new(),
-        known_tests: HashSet::new(),
-        record_targets: HashSet::new(),
-        initialized_prefix: HashMap::new(),
-        enums: &ast.enums,
-        patterns: HashMap::new(),
-        bound_methods: HashMap::new(),
-        inference: RefCell::default(),
-        closures: HashMap::new(),
-        immutable_reads: HashSet::new(),
-        boxed: HashSet::new(),
-        functions: HashMap::new(),
-        declarations: HashMap::new(),
-        classes: BTreeMap::new(),
-        types: HashMap::new(),
-        spread_widths: HashMap::new(),
-        intermediate_widths: HashMap::new(),
-        calls: HashMap::new(),
-        fields: HashMap::new(),
-        globals: HashMap::new(),
+        enums: Cow::Borrowed(&ast.enums),
+        ..Checker::default()
     };
     let mut names = HashSet::new();
     for (name, span) in ast
@@ -311,10 +299,10 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
                 format!("reserved type name '{}'", c.name),
             ));
         }
-        checker.declarations.insert(&c.name, c);
+        checker.declarations.to_mut().insert(&c.name, c);
     }
     ast.functions.iter().for_each(|f| {
-        checker.functions.insert(&f.name, f);
+        checker.functions.to_mut().insert(&f.name, f);
     });
     for c in &ast.classes {
         checker
@@ -378,7 +366,7 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
         let ty = checker
             .binding(b, &mut globals, false)
             .map_err(|e| ast.diagnostic(&b.name, b.span, format!("{}: {e}", b.name)))?;
-        checker.globals.insert(b.name.clone(), ty);
+        checker.globals.to_mut().insert(b.name.clone(), ty);
     }
     for c in &ast.classes {
         checker
@@ -604,11 +592,11 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
         public_fields,
         initialized_prefix,
         immutable_reads,
-        boxed,
+        boxed: boxed.into_owned(),
         closures,
         bound_methods,
+        classes: classes.into_owned(),
         ast,
-        classes,
         patterns,
         types,
         spread_widths,
@@ -790,7 +778,7 @@ impl<'a> Checker<'a> {
             layout.methods.entry(name).or_insert(owner);
         }
         pending.remove(&c.name);
-        self.classes.insert(c.name.clone(), layout.clone());
+        self.classes.to_mut().insert(c.name.clone(), layout.clone());
         Ok(layout)
     }
 
@@ -1676,6 +1664,26 @@ impl<'a> Checker<'a> {
     }
 
     fn expression(&mut self, e: &Expr, scope: &mut Scope, hint: Option<&Type>) -> Checked<Type> {
+        if let Some((id, wanted, entry)) = &mut self.projected_input
+            && *id == e as *const _ as usize
+        {
+            if let Some(t) = hint.filter(|t| !t.is("$inferred") && !t.is("$discard")) {
+                *wanted = Some(t.clone());
+                self.types.insert(*id, t.clone());
+                return Ok(t.clone());
+            }
+            // A generic call tries the input's own type before borrowing a hint from later arguments.
+            let mut entry = entry.clone();
+            *id = usize::MAX;
+            let actual = self.expression(e, &mut entry, hint);
+            self.projected_input.as_mut().unwrap().0 = e as *const _ as usize;
+            return actual;
+        }
+        if let Some((id, ty)) = &scope.prepared_input
+            && *id == e as *const _ as usize
+        {
+            return Ok(ty.clone());
+        }
         // The precedence parser builds a left spine for chains such as a+b+c.
         // Check each node with its original type context and source position.
         let entry = e;
@@ -1706,7 +1714,10 @@ impl<'a> Checker<'a> {
                 (!t.is("$discard") && !inferred)
                     || matches!(
                         e.kind,
-                        ExprKind::If(..) | ExprKind::Block(..) | ExprKind::Match(..)
+                        ExprKind::If(..)
+                            | ExprKind::Block(..)
+                            | ExprKind::Match(..)
+                            | ExprKind::PipeCall(_, _, _, Some(_))
                     )
             });
             let ty = match (previous.take(), &e.kind) {
@@ -1715,6 +1726,13 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.expr_kind(e, scope, hint),
             }
+            .or_else(|err| {
+                if scope.project_receiver {
+                    Ok(self.inference.borrow_mut().variable())
+                } else {
+                    Err(err)
+                }
+            })
             .map_err(|s| {
                 if s.starts_with("byte ") {
                     s
@@ -1837,7 +1855,7 @@ impl<'a> Checker<'a> {
                     && let Some((depth, id)) = scope.origins.get(n)
                     && *depth < scope.capture_stack.len()
                 {
-                    self.boxed.insert(*id);
+                    self.boxed.to_mut().insert(*id);
                 }
                 if let Some((_, id)) = scope.origins.get(n)
                     && scope.non_nil.contains(id)
@@ -2185,9 +2203,136 @@ impl<'a> Checker<'a> {
                 let left = self.expression(a, scope, None)?;
                 self.binary(op, a, b, scope, hint, left)
             }
-            Call(callee, types, args) | PipeCall(callee, types, args) => {
-                self.invocation(e, callee, types, args, scope, value_hint)
+            PipeCall(callee, types, args, receiver) => {
+                let input = &args[0].1;
+                let input_id = input as *const _ as usize;
+                let value_hint = value_hint.filter(|t| !t.is("$discard") && !t.is("$inferred"));
+                let ready = matches!(input.kind, Int(_) | Float(_) | String(_) | Bool(_) | Nil)
+                    || matches!(&input.kind, Unary(op, inner) if matches!(op.as_str(), "-" | "+") && matches!(inner.kind, Int(_) | Float(_)))
+                    || matches!(&input.kind, Name(n) if n != "this" && scope.locals.get(n).is_some_and(|(t, _)| !matches!(t, Type::Optional(_))));
+                // Only an outer optional binding or unfinished constructor can carry a
+                // flow-sensitive fact from the input into its receiver.
+                let ordered_flow = !ready
+                    && (scope.initialized_fields.is_some()
+                        || scope
+                            .locals
+                            .values()
+                            .any(|(t, _)| matches!(t, Type::Optional(_))));
+                let actual = if !ordered_flow || self.projected_input.is_some() {
+                    None
+                } else {
+                    let input_hint = if scope.project_receiver {
+                        None
+                    } else {
+                        // Looking up the parameter must not commit captures, loop edges or
+                        // diagnostics from a receiver that has not run yet.
+                        let mut projection = Checker {
+                            functions: Cow::Borrowed(&self.functions),
+                            declarations: Cow::Borrowed(&self.declarations),
+                            classes: Cow::Borrowed(&self.classes),
+                            globals: Cow::Borrowed(&self.globals),
+                            enums: Cow::Borrowed(&self.enums),
+                            boxed: Cow::Borrowed(&self.boxed),
+                            inference: self.inference.clone(),
+                            ..Checker::default()
+                        };
+                        let mut probe = scope.clone();
+                        probe.loop_edges = scope.loop_edges.as_ref().map(|_| Rc::default());
+                        probe.loop_check = scope.loop_check.as_ref().map(|_| Rc::default());
+                        probe.capture_stack = (0..probe.capture_stack.len())
+                            .map(|_| Rc::default())
+                            .collect();
+                        let mut receiver_probe = probe.clone();
+                        receiver_probe.project_receiver = true;
+                        let dynamic_receiver = match (&callee.kind, receiver) {
+                            (_, Some(binding)) => {
+                                !matches!(binding.value.as_ref().map(|e| &e.kind), Some(Name(_)))
+                            }
+                            (Member(owner, _), None) => !matches!(owner.kind, Name(_)),
+                            (Name(_), None) => false,
+                            _ => true,
+                        };
+                        if dynamic_receiver {
+                            // The input's writes or guards can even change a generic receiver's
+                            // inferred type, such as Cage(x) when the input assigns x = nil.
+                            let _ = projection.expression(input, &mut receiver_probe, None);
+                        }
+                        projection.projected_input = Some((input_id, None, probe.clone()));
+                        if let Some(receiver) = receiver {
+                            if let Ok(ty) = projection.binding(receiver, &mut receiver_probe, false)
+                            {
+                                let inner = match ty {
+                                    Type::Optional(t) => *t,
+                                    t => t,
+                                };
+                                let id = receiver.as_ref() as *const _ as usize;
+                                probe
+                                    .origins
+                                    .insert(receiver.name.clone(), (probe.capture_stack.len(), id));
+                                probe.locals.insert(receiver.name.clone(), (inner, false));
+                            }
+                        } else {
+                            let target = match &callee.kind {
+                                Member(base, _) => Some(base.as_ref()),
+                                Name(_) => None,
+                                _ => Some(callee.as_ref()),
+                            };
+                            if let Some(target) = target
+                                && let Ok(ty) =
+                                    projection.expression(target, &mut receiver_probe, None)
+                            {
+                                probe.prepared_input = Some((target as *const _ as usize, ty));
+                            }
+                        }
+                        probe.non_nil = receiver_probe.non_nil;
+                        probe.branch_non_nil = receiver_probe.branch_non_nil;
+                        let _ =
+                            projection.invocation(e, callee, types, args, &mut probe, value_hint);
+                        let inference = projection.inference.into_inner();
+                        self.inference.borrow_mut().next = inference.next;
+                        projection
+                            .projected_input
+                            .unwrap()
+                            .1
+                            .map(|t| inference.resolve(&t, false))
+                    };
+                    Some(self.expression(input, scope, input_hint.as_ref())?)
+                };
+                if let Some(receiver) = receiver {
+                    let mut present = scope.clone();
+                    let ty = self.binding(receiver, &mut present, false)?;
+                    let Type::Optional(_) = ty else {
+                        return Err("optional access requires an optional receiver".into());
+                    };
+                    scope.non_nil.clone_from(&present.non_nil);
+                    scope.branch_non_nil.clone_from(&present.branch_non_nil);
+                    let id = receiver.as_ref() as *const _ as usize;
+                    present.non_nil.insert(id);
+                    present.branch_non_nil.insert(id);
+                    if let Some(ty) = actual {
+                        present.prepared_input = Some((input_id, ty));
+                    }
+                    let result =
+                        self.invocation(e, callee, types, args, &mut present, value_hint)?;
+                    scope.non_nil.retain(|id| present.non_nil.contains(id));
+                    scope
+                        .branch_non_nil
+                        .retain(|id| present.branch_non_nil.contains(id));
+                    if hint.is_some_and(|ty| ty.is("$discard")) {
+                        return Ok(Type::named("void"));
+                    }
+                    self.common(&result, &Type::named("nil"), scope)
+                } else {
+                    let outer = std::mem::replace(
+                        &mut scope.prepared_input,
+                        actual.map(|ty| (input_id, ty)),
+                    );
+                    let result = self.invocation(e, callee, types, args, scope, value_hint);
+                    scope.prepared_input = outer;
+                    result
+                }
             }
+            Call(callee, types, args) => self.invocation(e, callee, types, args, scope, value_hint),
             If(cond, yes, no) => {
                 let t = self.expression(cond, scope, Some(&Type::named("bool")))?;
                 self.expect(&Type::named("bool"), &t, scope)?;

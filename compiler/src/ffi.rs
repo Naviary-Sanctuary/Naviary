@@ -77,9 +77,9 @@ impl Function {
         let exported = self.body.is_some();
         let signature = self.c_signature(&format!("na_foreign{index}"), exported);
         let visibility = if library && exported {
-            " NA_EXPORT"
+            format!(" NA_NAMED_EXPORT(\"{symbol}\")")
         } else {
-            ""
+            String::new()
         };
         writeln!(
             program,

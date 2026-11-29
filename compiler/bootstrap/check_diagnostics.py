@@ -14,6 +14,14 @@ if sys.argv[1] == "--failure":
 
 seed, bootstrap, work = sys.argv[1:]
 source = Path(work) / "invalid.navi"
+# The tested executable can target a different pointer width from this Python process.
+source.write_bytes(b'func main(){print((-1) >>> 31)}\n')
+width = subprocess.run([seed, "run", source], capture_output=True, timeout=30)
+observed = width.stdout.strip()
+if width.returncode or observed not in (b"1", b"8589934591"):
+    sys.exit(f"Could not determine the compiler's int width: {width!r}")
+type_names = {b"{i32}": b"int" if observed == b"1" else b"i32",
+              b"{i64}": b"i64" if observed == b"1" else b"int"}
 control = b'class Bird(name: string) {} func main() {let x: Bird? = Bird("x"); print(x?.name ?? "absent")}\r\n'
 (Path(work) / "startup_dependency.nv").write_bytes(b'export const value=3 print(value)\r\n')
 (Path(work) / "foreign_peer.nv").write_bytes(b"export extern func bird_name(x:i32)->i32{x}\n")
@@ -26,6 +34,9 @@ for group in ("foreign", "generic-class", "generic-function", "field", "task", "
     cases.extend((group, number, *line.split(b"\t", 2)) for number, line in enumerate(rows, 1))
 
 for group, number, seed_error, stage_error, program in cases:
+    for marker, name in type_names.items():
+        seed_error = seed_error.replace(marker, name)
+        stage_error = stage_error.replace(marker, name)
     source.write_bytes(program)
     reference = subprocess.run([seed, "check", source], capture_output=True, timeout=30)
     stage = subprocess.run([bootstrap], input=program, cwd=source.parent, capture_output=True, timeout=30)

@@ -161,4 +161,13 @@ __attribute__((destructor)) static void na_embedding_stop(void) {
     pthread_mutex_destroy(&na_embedding_lock);
 }
 #endif
+
+/* GNU ld on i686 looks up the decorated COFF symbol for the undecorated
+   export name. GCC's dllexport repeats the prefix when the C declaration
+   has an explicit assembler label. */
+#if defined(_WIN32) && defined(__i386__) && defined(__GNUC__) && !defined(__clang__)
+#define NA_NAMED_EXPORT(name) ; __asm__(".section .drectve\n.ascii \" -export:" name "\"\n.text")
+#else
+#define NA_NAMED_EXPORT(name) NA_EXPORT
+#endif
 #endif

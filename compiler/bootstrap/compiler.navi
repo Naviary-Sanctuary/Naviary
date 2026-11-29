@@ -52,7 +52,8 @@ const instantiatedAncestors: Map<string,string>[] = []
 const declaredBounds: Map<string,string[]> = Map()
 const typeHeads: Map<string,int> = Map()
 const runtimeTypeArguments: Map<string,string> = Map()
-const parameterTests: bool[] = [false]
+// Tracks whether a runtime generic cast is needed and whether its C prototype is written.
+const parameterTests: bool[] = [false,false]
 // A nested call may solve a separate set of type arguments while parsing an outer argument.
 const inferenceScope: string[][][] = [[]]
 // Nominal types use module-independent symbols. Fields and method slots are keyed by symbol and name.
@@ -110,6 +111,16 @@ const mutableParameters: string[][] = []
 const variadicFunctions: string[][] = []
 const pipelineInput: string[][] = [[]]
 const pipelineLiteral: int[][] = [[]]
+class PipelineFlow(before:string[],after:string[],entrySlot:int,entryWrites:int,entryReachable:bool,checkingLoop:bool) {
+    let operand:string[]
+    let context:string=""
+    let needsCheck:bool=false
+    let replay:bool=false
+    let endSlot:int=0
+    let endWrites:int=0
+    let fallsThrough:bool=false
+}
+const pipelineFlow: PipelineFlow?[] = [nil]
 // A lambda shares the lexical bindings of its parent and owns its code and defer frame.
 const lambdaBodies: string[][] = []
 const inferred: Map<string,string> = Map<string,string>()
@@ -1483,207 +1494,14 @@ func call(name: string, spelling: string, receiver: string, slot: string, expect
     let sig = find(functions, functions.length(), name)
     if slot == "$invoke" {sig = find(callableTypes,callableTypes.length(),name)}
     if sig.length()>0 {
-        const substitution: string[]=[""]
-        const vars=genericFunctions[name] ?? noBindings
-        const hiddenStart=methodClassVariables[name] ?? 0
-        if vars.length()>0 {
-            if explicit.length()>0 && explicit.length()!=vars.length() {panic("wrong number of type arguments for "+spelling)}
-            const savedInference=inferenceScope[0]
-            const solutions: string[][]=[]
-            let i=0
-            let unresolved=false
-            while i<vars.length() {
-                let ty=""
-                let mode="infer"
-                if explicit.length()>0 && explicit[i]!="" {ty=explicit[i];mode="fixed"} else {unresolved=true}
-                solutions.append([vars[i][1],ty,mode])
-                substitution.append(vars[i][1]);substitution.append(ty)
-                i+=1
-            }
-            inferenceScope[0]=solutions
-            if expectedResult!="" && expectedResult!="$discard" {
-                if spelling=="$reference" {compatible(header(name,"callable",emptyRow)[0],expectedResult,"infer")}
-                else {compatible(sig[1],expectedResult,"infer")}
-            }
-            if spelling!="$reference" && unresolved && peek()!=")" {
-                const savedCursor=cursor[0]
-                const savedLines=lines[0]
-                const savedSlots=nextSlot[0]
-                const pending: int[][]=[]
-                const labels: string[]=[]
-                while true {
-                    let label=""
-                    if tokens[cursor[0]+1]==":" {label=identifier();need(":")}
-                    labels.append(label)
-                    let spread=0
-                    if take("...") {spread=1}
-                    const at=cursor[0]
-                    let nesting=0
-                    while nesting>0 || peek()!="," && peek()!=")" {
-                        const t=consume()
-                        if t=="(" || t=="[" || t=="\{" {nesting+=1}
-                        else if t==")" || t=="]" || t=="\}" {nesting-=1}
-                    }
-                    pending.append([-1,spread,at,cursor[0]])
-                    if take(")") {break}
-                    need(",")
-                    if take(")") {break}
-                }
-                const options: string[][]=[]
-                if sig[2]=="primary" {
-                    const template=classTemplates[name] ?? name
-                    for candidate in functions {
-                        if candidate[2]=="secondary" && candidate[1]==template {options.append(candidate)}
-                    }
-                }
-                options.append(sig)
-                let inferenceSig=sig
-                let selected=false
-                for option in options {
-                    const count=(option.length()-3)/2
-                    const vararg=find(variadicFunctions,variadicFunctions.length(),option[0])
-                    if vararg.length()==0 && pending.length()>count {continue}
-                    if option[2]!="primary" && vararg.length()==0 && pending.length()!=count {continue}
-                    const used: Set<int> = Set()
-                    let fits=true
-                    let n=0
-                    let patterns=""
-                    while n<pending.length() && fits {
-                        let field=n*2+3
-                        if labels[n]!="" {
-                            field=3
-                            while field<option.length() && option[field]!=labels[n] {field+=2}
-                        }
-                        if vararg.length()>0 && field>=option.length()-2 && labels[n]=="" {field=option.length()-2}
-                        if field>=option.length() || used.contains(field) && (vararg.length()==0 || field!=option.length()-2) {fits=false}
-                        else {
-                            used.add(field)
-                            pending[n][0]=field
-                            patterns+=option[field+1]
-                            if options.length()>1 && !option[field+1].contains("$p") {
-                                const token=tokens[pending[n][2]]
-                                let ty=""
-                                if token.at(0)=="\"" {ty="string"}
-                                else if token=="true" || token=="false" {ty="bool"}
-                                else if token=="nil" {ty="nil"}
-                                if ty!="" && pending[n][2]+1==pending[n][3] && compatible(option[field+1],ty,"$accept")=="$discard" {fits=false}
-                            }
-                        }
-                        n+=1
-                    }
-                    if fits && options.length()>1 {
-                        for solution in solutions {
-                            if solution[1]=="" && !patterns.contains(solution[0]) {fits=false}
-                        }
-                    }
-                    if fits {inferenceSig=option;selected=true;break}
-                }
-                if !selected {panic("wrong argument count for "+spelling+" or no matching parameter list")}
-                let remaining=pending.length()
-                while remaining>0 {
-                    const before=remaining
-                    for arg in pending {
-                        if arg[0]>=0 {
-                            let pattern=inferenceSig[arg[0]+1]
-                            const vararg=find(variadicFunctions,variadicFunctions.length(),inferenceSig[0])
-                            if vararg.length()>0 && arg[0]==inferenceSig.length()-2 && arg[1]==0 {pattern=typePart(pattern,"")}
-                            substitution[0]=pattern
-                            i=0
-                            while i<solutions.length() {substitution[i*2+2]=solutions[i][1];i+=1}
-                            let hint=readType("$substitute",substitution)
-                            cursor[0]=arg[2]
-                            if hint.contains("$p") {
-                                if peek()=="[" && tokens[cursor[0]+1]=="]" {continue}
-                                const fn=find(scope,scope.length(),current[0]+"."+peek())
-                                if fn.length()>0 && genericFunctions.contains(fn[1]) && arg[3]==arg[2]+1 {
-                                    const formal=find(callableTypes,callableTypes.length(),hint)
-                                    if formal.length()<5 {continue}
-                                    let ready=false
-                                    let n=4
-                                    while n<formal.length() {if !formal[n].contains("$p") {ready=true};n+=2}
-                                    if !ready && formal[1].contains("$p") {continue}
-                                } else if find(callableTypes,callableTypes.length(),hint).length()>0 {
-                                    const partial=[...substitution]
-                                    i=0
-                                    while i<solutions.length() {
-                                        if partial[i*2+2]=="" {partial[i*2+2]="$L"+toString(tokenOrigins[arg[2]] ?? arg[2])+"g"+toString(i)+"$"}
-                                        i+=1
-                                    }
-                                    partial[0]=pattern
-                                    hint=readType("$substitute",partial)
-                                } else {hint=""}
-                            }
-                            const value=expression(1,false,hint,false)
-                            compatible(pattern,value[0],"infer")
-                            arg[0]=-1
-                            remaining-=1
-                        }
-                    }
-                    if remaining==before {panic("cannot infer type arguments for "+spelling)}
-                }
-                cursor[0]=savedCursor
-                lines[0]=savedLines
-                nextSlot[0]=savedSlots
-            }
-            i=0
-            while i<solutions.length() {
-                const ty=solutions[i][1]
-                if ty=="" {panic("cannot infer type argument "+vars[i][0])}
-                substitution[i*2+2]=ty
-                i+=1
-            }
-            i=0
-            while i<solutions.length() {
-                const ty=solutions[i][1]
-                let bound=2
-                while bound<vars[i].length() {
-                    substitution[0]=vars[i][bound]
-                    if compatible(readType("$substitute",substitution),ty,"$accept")=="$discard" {panic("type argument does not satisfy its constraint")}
-                    bound+=1
-                }
-                i+=1
-            }
-            inferenceScope[0]=savedInference
-            sig=header(name,"$instantiate",substitution)
-        }
-        if spelling == "$reference" {
-            let mode="callable"
-            if slot=="$fixed" {mode="fixed callable"}
-            substitution[0]=header(name,mode,emptyRow)[0]
-            const ty=readType("$substitute",substitution)
-            if find(functionEntries,functionEntries.length(),name).length()==0 {functionEntries.append([name])}
-            let captured=receiver
-            let count=0
-            if receiver!="" {count=1}
-            let i=2+hiddenStart*2
-            while i<substitution.length() {
-                if captured!="" {captured+=","}
-                captured+=readType("$token",[substitution[i]])
-                count+=1;i+=2
-            }
-            let capture="NULL,0"
-            if count>0 {capture="(NaValue[])\{"+captured+"\},"+toString(count)}
-            return temporary("na_closure(&entry_"+name+","+capture+")",ty)
-        }
-        const overloads: string[][]=[]
-        const constructor=sig[2]=="primary"
-        if constructor {
-            if classes[classIndices[sig[0]] ?? -1][5]!="concrete" {panic("cannot instantiate abstract type "+spelling)}
-            let i=0
-            while i<functions.length() {
-                const other=functions[i]
-                if other[2]=="secondary" && other[1]==(classTemplates[name] ?? sig[1]) {overloads.append(header(other[0],"$instantiate",substitution))}
-                i=i+1
-            }
-        }
-        overloads.append(sig)
         // Locate the arguments once. A rejected overload must leave no generated instructions.
         const starts: int[]=[]
+        const ends: int[]=[]
         const labels: string[]=[]
         let named=false
         let spreadCount=0
         let lastSpread=-1
-        if !take(")") {
+        if spelling!="$reference" && !take(")") {
             while true {
                 let label=""
                 if tokens[cursor[0]+1]==":" {
@@ -1722,6 +1540,7 @@ func call(name: string, spelling: string, receiver: string, slot: string, expect
                     if t==")" || t=="]" || t=="\}" {depth=depth-1}
                     if depth<0 {panic("unbalanced call arguments")}
                 }
+                ends.append(cursor[0])
                 if take(")") {break}
                 need(",")
                 if take(")") {break}
@@ -1731,13 +1550,276 @@ func call(name: string, spelling: string, receiver: string, slot: string, expect
         if named && spreadCount > 0 {panic("spread arguments must be positional")}
         const ordinary=starts.length()-spreadCount
         const end=cursor[0]
+        const options: string[][]=[]
+        const constructor=sig[2]=="primary"
+        if constructor && spelling!="$reference" {
+            if classes[classIndices[sig[0]] ?? -1][5]!="concrete" {panic("cannot instantiate abstract type "+spelling)}
+            const template=classTemplates[name] ?? sig[1]
+            for other in functions {
+                if other[2]=="secondary" && other[1]==template {options.append(other)}
+            }
+        }
+        options.append(sig)
+        // A dynamic spread can feed several formal slots. Inference and emission use
+        // the same bounds, including an ordinary argument anchored after the last spread.
+        const ranges: int[][][]=[]
+        if spreadCount>0 {
+            for option in options {
+                const count=(option.length()-3)/2
+                const vararg=find(variadicFunctions,variadicFunctions.length(),option[0])
+                const variable=option[2]=="variadic callable" || vararg.length()>0 && vararg[1]==toString(option.length()-2)
+                let fixed=count
+                if variable {fixed-=1}
+                const bounds:int[][]=[]
+                let before=0
+                let variablePrefix=false
+                for i in 0..starts.length() {
+                    const spread=tokens[starts[i]]=="..."
+                    let remaining=ordinary-before
+                    if !spread {remaining-=1}
+                    let first=before
+                    if first>fixed {first=fixed}
+                    if !variable && lastSpread<=i && !spread {first=fixed-remaining-1}
+                    let past=fixed-remaining
+                    if !variablePrefix && !spread {past=first+1}
+                    else if variable {past=count}
+                    bounds.append([first,past])
+                    if spread {variablePrefix=true} else {before+=1}
+                }
+                ranges.append(bounds)
+            }
+        }
+        const substitution: string[]=[""]
+        const vars=genericFunctions[name] ?? noBindings
+        const hiddenStart=methodClassVariables[name] ?? 0
+        if vars.length()>0 {
+            if explicit.length()>0 && explicit.length()!=vars.length() {panic("wrong number of type arguments for "+spelling)}
+            const savedInference=inferenceScope[0]
+            const solutions: string[][]=[]
+            let i=0
+            let unresolved=false
+            while i<vars.length() {
+                let ty=""
+                let mode="infer"
+                if explicit.length()>0 && explicit[i]!="" {ty=explicit[i];mode="fixed"} else {unresolved=true}
+                solutions.append([vars[i][1],ty,mode])
+                substitution.append(vars[i][1]);substitution.append(ty)
+                i+=1
+            }
+            inferenceScope[0]=solutions
+            let curried=emptyRow
+            if !constructor && spreadCount==0 && starts.length()>0 && tokens[starts[0]]=="$pipe" && ordinary==(sig.length()-3)/2+1 && find(variadicFunctions,variadicFunctions.length(),name).length()==0 {
+                const fn=find(callableTypes,callableTypes.length(),sig[1])
+                if fn.length()==5 && fn[2]=="callable" {curried=fn}
+            }
+            if spreadCount==0 && expectedResult!="" && expectedResult!="$discard" {
+                if spelling=="$reference" {compatible(header(name,"callable",emptyRow)[0],expectedResult,"infer")}
+                else if curried.length()>0 {compatible(curried[1],expectedResult,"infer")}
+                else {compatible(sig[1],expectedResult,"infer")}
+            }
+            if unresolved && starts.length()>0 {
+                const savedLines=lines[0]
+                const savedSlots=nextSlot[0]
+                const wasReachable=reachable[0]
+                let flow=emptyRow
+                if hasOptionals[0] {
+                    flow=[]
+                    for j in 0..active[0] {flow.append(locals[j][4])}
+                }
+                const pending:int[][]=[]
+                for n in 0..starts.length() {
+                    let at=starts[n]
+                    if tokens[at]=="..." {at+=1}
+                    pending.append([-1,at-starts[n],at,ends[n],-1])
+                }
+                let inferenceSig=sig
+                let selected=false
+                for index in 0..options.length() {
+                    let option=options[index]
+                    if curried.length()>0 {
+                        const shape=[option[0],curried[1],option[2],"",curried[4]]
+                        for j in 3..option.length() {shape.append(option[j])}
+                        option=shape
+                    }
+                    const count=(option.length()-3)/2
+                    const vararg=find(variadicFunctions,variadicFunctions.length(),option[0])
+                    if vararg.length()==0 && ordinary>count {continue}
+                    if spreadCount==0 && option[2]!="primary" && vararg.length()==0 && ordinary!=count {continue}
+                    const used: Set<int> = Set()
+                    let fits=true
+                    let n=0
+                    let patterns=""
+                    while n<pending.length() && fits {
+                        if spreadCount>0 {
+                            const bound=ranges[index][n]
+                            pending[n][0]=bound[0]*2+3
+                            pending[n][4]=bound[1]*2+3
+                            for j in bound[0]..bound[1] {patterns+=option[j*2+4]}
+                            n+=1;continue
+                        }
+                        let field=n*2+3
+                        if labels[n]!="" {
+                            field=3
+                            while field<option.length() && option[field]!=labels[n] {field+=2}
+                        }
+                        if vararg.length()>0 && field>=option.length()-2 && labels[n]=="" {field=option.length()-2}
+                        if field>=option.length() || used.contains(field) && (vararg.length()==0 || field!=option.length()-2) {fits=false}
+                        else {
+                            used.add(field)
+                            pending[n][0]=field
+                            pending[n][4]=field+2
+                            patterns+=option[field+1]
+                            if options.length()>1 && !option[field+1].contains("$p") {
+                                const token=tokens[pending[n][2]]
+                                let ty=""
+                                if token.at(0)=="\"" {ty="string"}
+                                else if token=="true" || token=="false" {ty="bool"}
+                                else if token=="nil" {ty="nil"}
+                                if ty!="" && pending[n][2]+1==pending[n][3] && compatible(option[field+1],ty,"$accept")=="$discard" {fits=false}
+                            }
+                        }
+                        n+=1
+                    }
+                    if fits && options.length()>1 {
+                        for solution in solutions {
+                            if solution[1]=="" && !patterns.contains(solution[0]) {fits=false}
+                        }
+                    }
+                    if fits {inferenceSig=option;selected=true;break}
+                }
+                if !selected {panic("wrong argument count for "+spelling+" or no matching parameter list")}
+                let remaining=pending.length()
+                while remaining>0 {
+                    const before=remaining
+                    for arg in pending {
+                        if arg[0]>=0 {
+                            let pattern=""
+                            let hint=""
+                            const vararg=find(variadicFunctions,variadicFunctions.length(),inferenceSig[0])
+                            i=0
+                            while i<solutions.length() {substitution[i*2+2]=solutions[i][1];i+=1}
+                            let field=arg[0]
+                            while field<arg[4] {
+                                let formal=inferenceSig[field+1]
+                                if vararg.length()>0 && field==inferenceSig.length()-2 {formal=typePart(formal,"")}
+                                substitution[0]=formal
+                                const ty=readType("$substitute",substitution)
+                                if field==arg[0] {pattern=formal;hint=ty}
+                                else if hint!=ty {hint="";break}
+                                field+=2
+                            }
+                            if arg[1]!=0 && hint!="" {hint+="[]"}
+                            cursor[0]=arg[2]
+                            if peek()=="[" && tokens[cursor[0]+1]=="]" {
+                                if spreadCount>0 && (hint=="" || hint.contains("$p")) {panic("empty array requires an element type")}
+                                if hint.contains("$p") {continue}
+                            }
+                            if hint.contains("$p") {
+                                const fn=find(scope,scope.length(),current[0]+"."+peek())
+                                if fn.length()>0 && genericFunctions.contains(fn[1]) && arg[3]==arg[2]+1 {
+                                    const formal=find(callableTypes,callableTypes.length(),hint)
+                                    if formal.length()<5 {continue}
+                                    let ready=false
+                                    let n=4
+                                    while n<formal.length() {if !formal[n].contains("$p") {ready=true};n+=2}
+                                    if !ready && formal[1].contains("$p") {continue}
+                                } else if find(callableTypes,callableTypes.length(),hint).length()>0 {
+                                    const partial=[...substitution]
+                                    i=0
+                                    while i<solutions.length() {
+                                        if partial[i*2+2]=="" {partial[i*2+2]="$L"+toString(tokenOrigins[arg[2]] ?? arg[2])+"g"+toString(i)+"$"}
+                                        i+=1
+                                    }
+                                    partial[0]=pattern
+                                    hint=readType("$substitute",partial)
+                                } else {hint=""}
+                            }
+                            // A later literal can outgrow the width inferred from an earlier argument.
+                            const variable=find(solutions,solutions.length(),pattern)
+                            let number=arg[2]
+                            if tokens[number]=="-" {number+=1}
+                            const retry=(spreadCount>0 || expectedResult=="" || expectedResult=="$discard") && variable.length()>0 && variable[2]=="infer" && arg[1]==0 && number+1==arg[3] && "0123456789".contains(tokens[number].at(0)) && find(numbers,numbers.length(),hint).length()>0
+                            const trying=tryingOverload[0]
+                            const failed=mismatch[0]
+                            if retry {tryingOverload[0]=true;mismatch[0]=false}
+                            let value=expression(1,false,hint,false)
+                            if retry {
+                                const wide=mismatch[0]
+                                tryingOverload[0]=trying;mismatch[0]=failed
+                                if wide {cursor[0]=arg[2];value=expression(1,false,"",false)}
+                            }
+                            let actual=value[0]
+                            if arg[1]!=0 && actual!="[]" {
+                                if actual.at(actual.length()-1)!="]" && actual.split("<")[0]!="List" {panic("spread requires an array")}
+                                actual=typePart(actual,"")
+                            }
+                            field=arg[0]
+                            while field<arg[4] {
+                                let formal=inferenceSig[field+1]
+                                if vararg.length()>0 && field==inferenceSig.length()-2 {formal=typePart(formal,"")}
+                                compatible(formal,actual,"infer")
+                                field+=2
+                            }
+                            arg[0]=-1
+                            remaining-=1
+                        }
+                    }
+                    if remaining==before {panic("cannot infer type arguments for "+spelling)}
+                }
+                cursor[0]=end
+                lines[0]=savedLines
+                nextSlot[0]=savedSlots
+                reachable[0]=wasReachable
+                for j in 0..flow.length() {locals[j][4]=flow[j]}
+            }
+            if spreadCount>0 && expectedResult!="" && expectedResult!="$discard" {compatible(sig[1],expectedResult,"infer")}
+            i=0
+            while i<solutions.length() {
+                const ty=solutions[i][1]
+                if ty=="" {panic("cannot infer type argument "+vars[i][0])}
+                substitution[i*2+2]=ty
+                i+=1
+            }
+            i=0
+            while i<solutions.length() {
+                const ty=solutions[i][1]
+                let bound=2
+                while bound<vars[i].length() {
+                    substitution[0]=vars[i][bound]
+                    if compatible(readType("$substitute",substitution),ty,"$accept")=="$discard" {panic("type argument does not satisfy its constraint")}
+                    bound+=1
+                }
+                i+=1
+            }
+            inferenceScope[0]=savedInference
+        }
+        if spelling == "$reference" {
+            let mode="callable"
+            if slot=="$fixed" {mode="fixed callable"}
+            substitution[0]=header(name,mode,emptyRow)[0]
+            const ty=readType("$substitute",substitution)
+            if find(functionEntries,functionEntries.length(),name).length()==0 {functionEntries.append([name])}
+            let captured=receiver
+            let count=0
+            if receiver!="" {count=1}
+            let i=2+hiddenStart*2
+            while i<substitution.length() {
+                if captured!="" {captured+=","}
+                captured+=readType("$token",[substitution[i]])
+                count+=1;i+=2
+            }
+            let capture="NULL,0"
+            if count>0 {capture="(NaValue[])\{"+captured+"\},"+toString(count)}
+            return temporary("na_closure(&entry_"+name+","+capture+")",ty)
+        }
         const savedLines=lines[0]
         const savedSlots=nextSlot[0]
         const outer=tryingOverload[0]
         const failed=mismatch[0]
         let alternative=0
-        while alternative<overloads.length() {
-            const target=overloads[alternative]
+        while alternative<options.length() {
+            let target=options[alternative]
+            if vars.length()>0 {target=header(target[0],"$instantiate",substitution)}
             alternative=alternative+1
             const count=(target.length()-3)/2
             const vararg=find(variadicFunctions,variadicFunctions.length(),target[0])
@@ -1784,7 +1866,7 @@ func call(name: string, spelling: string, receiver: string, slot: string, expect
                 }
             }
             if !valid {continue}
-            tryingOverload[0]=outer || alternative<overloads.length()
+            tryingOverload[0]=outer || alternative<options.length()
             mismatch[0]=false
             lines[0]=savedLines
             nextSlot[0]=savedSlots
@@ -1798,8 +1880,6 @@ func call(name: string, spelling: string, receiver: string, slot: string, expect
                 let j=0
                 while j<count {widths.append("");j+=1}
             }
-            let before=0
-            let variablePrefix=false
             let piped=""
             if skip==1 {
                 cursor[0]=starts[0]
@@ -1815,15 +1895,8 @@ func call(name: string, spelling: string, receiver: string, slot: string, expect
                 let past=0
                 if spreadCount==0 {first=parameters[i-skip];past=first+1}
                 else {
-                    // Check each formal slot a dynamic-length argument can reach.
-                    let remaining=ordinary-before
-                    if !spread {remaining-=1}
-                    first=before
-                    if first>fixed {first=fixed}
-                    if !variadic && lastSpread<=i && !spread {first=fixed-remaining-1}
-                    if !variablePrefix && !spread {past=first+1}
-                    else if variadic {past=count}
-                    else {past=fixed-remaining}
+                    const bound=ranges[alternative-1][i]
+                    first=bound[0];past=bound[1]
                 }
                 let hint=""
                 let j=first
@@ -1841,8 +1914,7 @@ func call(name: string, spelling: string, receiver: string, slot: string, expect
                     if actual.at(actual.length()-1)=="]" || actual.at(actual.length()-1)==">" && actual.split("<")[0]=="List" {
                         if actual=="[]" {mismatch[0]=true} else {actual=typePart(actual,"")}
                     } else if tryingOverload[0] {mismatch[0]=true} else {panic("spread requires an array")}
-                    variablePrefix=true
-                } else {before+=1}
+                }
                 if actual=="void" {
                     if tryingOverload[0] {mismatch[0]=true} else {panic("void cannot be passed as an argument")}
                 }
@@ -2723,7 +2795,43 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
             const after=cursor[0]
             const emitted=lines[0]
             cursor[0]=source[0]
+            const flow=pipelineFlow[0]
+            if flow!=nil {
+                if flow.replay && flow.context==hint && !flow.needsCheck {cursor[0]=after;return flow.operand}
+            }
+            let receiverFlow=emptyRow
+            const receiverSlots=nextSlot[0]
+            const receiverWrites=referenceWrites[0]
+            const receiverReachable=reachable[0]
+            const receiverChecks=checkingLoopWrites[0]
+            const trying=tryingOverload[0]
+            const failed=mismatch[0]
+            if flow!=nil {
+                receiverFlow=[]
+                for j in 0..flow.before.length() {
+                    receiverFlow.append(locals[j][4])
+                    locals[j][4]=flow.before[j]
+                }
+                nextSlot[0]=flow.entrySlot;referenceWrites[0]=flow.entryWrites;reachable[0]=flow.entryReachable
+                checkingLoopWrites[0]=flow.checkingLoop
+                if !flow.replay {tryingOverload[0]=true;mismatch[0]=false}
+            }
             const typed=expression(17,false,hint,false)
+            if flow!=nil {
+                flow.context=hint;flow.needsCheck=false
+                if !flow.replay {
+                    if mismatch[0] {flow.needsCheck=true;if hint!="" {typed[0]=hint}}
+                    tryingOverload[0]=trying;mismatch[0]=failed
+                }
+                checkingLoopWrites[0]=receiverChecks
+                flow.operand=typed
+                for j in 0..receiverFlow.length() {
+                    flow.after[j]=locals[j][4]
+                    locals[j][4]=receiverFlow[j]
+                }
+                flow.endSlot=nextSlot[0];flow.endWrites=referenceWrites[0];flow.fallsThrough=reachable[0]
+                nextSlot[0]=receiverSlots;referenceWrites[0]=receiverWrites;reachable[0]=receiverReachable
+            }
             cursor[0]=after
             let body=""
             let i=emitted
@@ -3759,7 +3867,9 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 compatible(typePart(ty,"key"),index[0],"payload")
                 item = typePart(ty,"value")+"?"
             } else {compatible("int",index[0],"payload");item = typePart(ty,"")}
-            left = temporary("na_index(" + container + "," + index[1] + ")",item)
+            let read = "na_index"
+            if ty.at(ty.length()-1)=="]" || ty.split("<")[0]=="List" {read="na_typed_array_at"}
+            left = temporary(read+"("+container+","+index[1]+")",item)
             left[2] = "index"
             if map {left[2] = "map index"}
             left[3] = container
@@ -4095,6 +4205,8 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 }
                 const old=pipelineInput[0]
                 const oldLiteral=pipelineLiteral[0]
+                const oldFlow=pipelineFlow[0]
+                pipelineFlow[0]=nil
                 pipelineLiteral[0]=[literalAt,literalLine]
                 pipelineInput[0]=left
                 const generated=tokens.length()
@@ -4113,12 +4225,63 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                     tokenLines.append(tokenLines[start]);tokenLines.append(tokenLines[start]);tokenLines.append(tokenLines[start])
                 }
                 tokens.append("$end");tokenLines.append(tokenLines[start])
+                const checkingFlow=checkingLoopWrites[0]
+                const provisional=provisionalChecks[0]
+                if literalAt>=0 && hasOptionals[0] {
+                    // Recheck only when the two operands share an optional whose narrowing may change.
+                    const inputs:Set<string>=Set()
+                    const shared:Set<string>=Set()
+                    let changes=false
+                    for pos in literalAt..end {
+                        const token=tokens[pos]
+                        if token=="=" || token=="if" || token=="match" || token=="while" || token=="return" || token=="break" || token=="continue" || token=="?" {changes=true}
+                        if pos<start {inputs.add(token)}
+                        else if inputs.contains(token) {
+                            const local=find(locals,active[0],token)
+                            if local.length()>0 && local[1].at(local[1].length()-1)=="?" {shared.add(token)}
+                        }
+                    }
+                    if changes && shared.length()>0 {
+                        // Discover the context, then check the operand and receiver in source order.
+                        const before:string[]=[]
+                        const after:string[]=[]
+                        for j in 0..active[0] {
+                            const local=locals[j]
+                            before.append(local[4]);after.append(local[4])
+                            if shared.contains(local[0]) {local[4]="derived"}
+                        }
+                        pipelineFlow[0]=PipelineFlow(before,after,nextSlot[0],referenceWrites[0],reachable[0],checkingFlow)
+                        checkingLoopWrites[0]=true
+                    }
+                }
                 cursor[0]=generated
                 left=expression(17,discard,hint,false)
+                const flow=pipelineFlow[0]
+                if flow!=nil {
+                    flow.replay=true
+                    const contexts:Set<string>=Set()
+                    while true {
+                        const prior=flow.context
+                        const retry=flow.needsCheck
+                        const allocated=flow.endSlot
+                        for j in 0..flow.after.length() {locals[j][4]=flow.after[j]}
+                        // Reuse the input's emitted code unless the receiver supplies a different context.
+                        lines[0]=literalLine+1;nextSlot[0]=flow.endSlot;referenceWrites[0]=flow.endWrites;reachable[0]=flow.fallsThrough
+                        checkingLoopWrites[0]=checkingFlow;provisionalChecks[0]=provisional
+                        cursor[0]=generated
+                        left=expression(17,discard,hint,false)
+                        if prior==flow.context && !retry && allocated==flow.endSlot {break}
+                        if prior!=flow.context {
+                            if contexts.contains(prior) {panic("cannot infer a consistent pipeline input type")}
+                            contexts.add(prior)
+                        }
+                    }
+                }
                 if peek()!="$end" {panic("invalid pipeline function")}
                 cursor[0]=end
                 pipelineInput[0]=old
                 pipelineLiteral[0]=oldLiteral
+                pipelineFlow[0]=oldFlow
                 if capturingTask[0] && left.length()>6 {left[6]=""}
                 literalAt=-1
             } else if op == ".." || op == "..=" {
@@ -4209,10 +4372,26 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                     }
                     const width = find(numbers,numbers.length(),ty)
                     let code = "na_binary(\""+operation+"\","+left[1]+","+right[1]+")"
+                    const a = left[1]
+                    const b = right[1]
+                    const first = find(numbers,numbers.length(),left[0])
+                    const second = find(numbers,numbers.length(),right[0])
+                    const integers = first.length()>0 && second.length()>0 && first[1]<"5" && second[1]<"5"
+                    const floats = first.length()>0 && second.length()>0 && first[1]>="5" && second[1]>="5"
                     if shift {
                         let bits = "(unsigned)(sizeof(intptr_t)*8)"
                         if width.length()>0 && ty!="int" {bits=width[2]}
                         code = "na_shift_width(\""+operation+"\","+left[1]+","+right[1]+","+bits+")"
+                    } else if (integers || floats || left[0]=="bool" && right[0]=="bool") && " == != < > <= >= ".contains(" "+operation+" ") {
+                        let member=".as.i"
+                        if floats {member=".as.f"}
+                        code="na_bool("+a+member+operation+b+member+")"
+                    } else if integers && " + - * & | ^ ".contains(" "+operation+" ") {
+                        code="na_int((int64_t)((uint64_t)"+a+".as.i"+operation+"(uint64_t)"+b+".as.i))"
+                    } else if integers && (operation=="/" || operation=="%") {
+                        code="(("+b+".as.i==0||"+b+".as.i==-1)?"+code+":na_int("+a+".as.i"+operation+b+".as.i))"
+                    } else if floats && " + - * / ".contains(" "+operation+" ") {
+                        code="na_float("+a+".as.f"+operation+b+".as.f)"
                     }
                     if ty != "int" && width.length() > 0 && width[1] < "4" {code = "na_number_cast("+code+","+width[2]+")"}
                     let guarded = ""
@@ -4553,12 +4732,16 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
                 const items = expression(1,false,"",false)
                 const ty = items[0]
                 let item = ""
-                if ty.at(ty.length()-1) == "]" || ty.at(ty.length()-1) == ">" && ty.split("<")[0] == "List" {item = typePart(ty,"")}
-                else if ty.length() > 7 && ty.split("<")[0] == "Range" && ty.at(ty.length()-1) == ">" {
+                let read = "na_typed_array_at("+items[1]+",na_int(i))"
+                if ty.at(ty.length()-1) == "]" || ty.at(ty.length()-1) == ">" && ty.split("<")[0] == "List" {
+                    item = typePart(ty,"")
+                    writeInstruction("for(int64_t i=0;i<na_length("+items[1]+").as.i;i++)\{na_safepoint();")
+                } else if ty.length() > 7 && ty.split("<")[0] == "Range" && ty.at(ty.length()-1) == ">" {
                     item = ty.split("<")[1].split(">")[0]
+                    writeInstruction("for(int64_t i=0,n=na_length("+items[1]+").as.i,first=n?na_index("+items[1]+",na_int(0)).as.i:0;i<n;i++)\{na_safepoint();")
+                    read = "na_int(first+i)"
                 } else {panic("cannot iterate "+ty)}
-                writeInstruction("for(int64_t i=0;i<na_length("+items[1]+").as.i;i++)\{na_safepoint();")
-                const binding = temporary("na_index("+items[1]+",na_int(i))",item)
+                const binding = temporary(read,item)
                 if names.length() == 1 {bind(names[0],item,binding[1],"const",outer)}
                 else {
                     unpacked = names.length()
@@ -4786,6 +4969,10 @@ func writeInstruction(line: string) {
     lines[0] = lines[0] + 1
 }
 func flushFrame(first: int) -> string {
+    if finishing[0] && parameterTests[0] && !parameterTests[1] {
+        print("static __attribute__((unused)) NaValue na_parameter_cast(NaValue,NaValue,NaValue,bool);")
+        parameterTests[1]=true
+    }
     const output: string[] = []
     let count = nextSlot[0]
     if count == 0 {count = 1}
@@ -4870,7 +5057,7 @@ func foreign(sig: string[], spelling: string) {
     if exported && sig[1]=="string" {result="char *"}
     const signature=result+" "+symbol+"("+params+")"
     let visibility=""
-    if exported {visibility=" NA_EXPORT"}
+    if exported {visibility=" NA_NAMED_EXPORT(\""+spelling+"\")"}
     print("extern "+signature+" __asm__(NA_LABEL(__USER_LABEL_PREFIX__) \""+spelling+"\")"+visibility+";")
     if exported {
         const count=(sig.length()-3)/2
@@ -5494,9 +5681,6 @@ func emit() {
             const index = globalOrder[n]
             const binding = globals[index]
             const state = "na_global_state["+toString(index)+"]"
-            if finishing[0] {print("static NaValue na_global_"+binding[0]+"(void)\{")}
-            if finishing[0] {print("if("+state+"==2)return "+binding[2]+";")}
-            if finishing[0] {print("if("+state+"==1)\{fputs(\"cyclic global initializer\\n\",stderr);exit(1);\}"+state+"=1;")}
             cursor[0] = initTokens[index]
             current[0] = initOwners[index]
             active[0] = 0
@@ -5529,6 +5713,9 @@ func emit() {
             writeInstruction(binding[2]+"="+init[1]+";"+state+"=2;")
             emitReturn(binding[2])
             const emitted=flushFrame(0)
+            if finishing[0] {print("static NaValue na_global_"+binding[0]+"(void)\{")}
+            if finishing[0] {print("if("+state+"==2)return "+binding[2]+";")}
+            if finishing[0] {print("if("+state+"==1)\{fputs(\"cyclic global initializer\\n\",stderr);exit(1);\}"+state+"=1;")}
             if finishing[0] {print(emitted)}
             if finishing[0] {print("\}")}
             n += 1
@@ -5591,7 +5778,7 @@ func emit() {
                 if libraryOnly {print("#ifndef NAVIARY_LIBRARY\n#error A program with only C exports must be linked as a Naviary library\n#endif")}
                 print("#ifdef NAVIARY_LIBRARY\n#define NA_LIBRARY_ROOTS g\n#define NA_LIBRARY_GLOBAL_STATE na_global_state")
                 print("#define NA_LIBRARY_ROOT_COUNT "+toString(globals.length()))
-                print("#define NA_LIBRARY_INITIALIZE() do \{"+init+"\} while (0)\n#include \"naviary.h\"\n#else\n#define NA_EXPORT")
+                print("#define NA_LIBRARY_INITIALIZE() do \{"+init+"\} while (0)\n#include \"naviary.h\"\n#else\n#define NA_EXPORT\n#define NA_NAMED_EXPORT(name)")
             }
             print("int main(void)\{\n#ifdef _WIN32\n_setmode(_fileno(stdin),_O_BINARY);\n_setmode(_fileno(stdout),_O_BINARY);\n_setmode(_fileno(stderr),_O_BINARY);\n#endif\nna_init();NaFrame global;na_enter(&global,g,"+toString(globals.length())+",NULL);")
             print(init+"NaValue status=f_main();na_leave(&global);na_shutdown();return status.tag==NA_INT?(int)status.as.i:0;\}")
@@ -5634,11 +5821,9 @@ func emit() {
             cursor[0]=bodyTokens[f]
             f=f+1
             if abstractMethods.contains(sig[0]) {continue}
-            if finishing[0] {
-                if sig[2]=="exported" {foreign(sig,spelling)}
-                print(cSignature(sig)+"\{")
+            if sig[2]=="extern" {
+                if finishing[0] {print(cSignature(sig)+"\{");foreign(sig,spelling)}
             }
-            if sig[2]=="extern" {if finishing[0] {foreign(sig,spelling)}}
             else {
                 active[0]=0
                 hasOptionals[0]=false
@@ -5858,7 +6043,11 @@ func emit() {
                     else if !exits {panic("missing return in "+spelling)}
                 }
                 const emitted=flushFrame(0)
-                if finishing[0] {print(emitted)}
+                if finishing[0] {
+                    if sig[2]=="exported" {foreign(sig,spelling)}
+                    print(cSignature(sig)+"\{")
+                    print(emitted)
+                }
             }
             if finishing[0] {print("\}")}
         }
@@ -6063,7 +6252,7 @@ func emit() {
         print("return false;\}")
         print("static NaValue na_parameter_cast(NaValue value,NaValue source,NaValue target,bool test)\{")
         print("NaValue inner=na_type_inner(target,"+opt+");if(value.tag==NA_NIL)\{bool ok=inner.tag!=NA_NIL||target.as.i==("+nilToken+").as.i;return test?na_bool(ok):na_checked_cast(value,ok);\}")
-        print("if(inner.tag!=NA_NIL)target=inner;inner=na_type_inner(source,"+opt+");if(inner.tag!=NA_NIL)source=inner;")
+        print("if(inner.tag!=NA_NIL)\{target=inner;\}inner=na_type_inner(source,"+opt+");if(inner.tag!=NA_NIL)\{source=inner;\}")
         for width in numbers {
             print("if(!test&&(value.tag==NA_INT||value.tag==NA_FLOAT)&&target.as.i==("+readType("$token",[width[0]])+").as.i)return na_number_cast(value,"+width[2]+");")
         }
@@ -6116,7 +6305,6 @@ func main() {
     if intIs32[0] {platform = numbers[2]}
     numbers.append(["int",platform[1],platform[2],platform[3],platform[4],"intptr_t"])
     print("#ifdef NAVIARY_LIBRARY\n#define _POSIX_C_SOURCE 200809L\n#endif\n#include \"naviary.h\"")
-    print("static __attribute__((unused)) NaValue na_parameter_cast(NaValue,NaValue,NaValue,bool);")
     print("#include <stdio.h>")
     print("#ifdef _WIN32\n#include <io.h>\n#include <fcntl.h>\n#endif")
     print("#include <stdlib.h>")

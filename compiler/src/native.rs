@@ -1357,10 +1357,19 @@ impl<'a> Frame<'a> {
                 let b = self.expr(r);
                 self.binary(op, l, r, a, b)
             }
-            ExprKind::Call(callee, _, arguments) | ExprKind::PipeCall(callee, _, arguments) => {
+            ExprKind::Call(callee, _, arguments) | ExprKind::PipeCall(callee, _, arguments, _) => {
                 let call = self.syms.ir.call(e);
                 let piped =
                     matches!(e.kind, ExprKind::PipeCall(..)).then(|| self.expr(&arguments[0].1));
+                let guarded = if let ExprKind::PipeCall(_, _, _, Some(binding)) = &e.kind {
+                    let receiver = self.expr(binding.value.as_ref().unwrap());
+                    let result = self.store("na_nil()".into(), root);
+                    self.locals.insert(binding.name.clone(), receiver);
+                    writeln!(self.code, "if({receiver}.tag!=NA_NIL) {{").unwrap();
+                    Some((binding, result, (self.root_count, self.scalar_count)))
+                } else {
+                    None
+                };
                 let direct = match &call.target {
                     Target::Curried(target) => target.as_ref(),
                     target => target,
@@ -1497,7 +1506,7 @@ impl<'a> Frame<'a> {
                 }
                 let receiver = receiver
                     .or_else(|| matches!(direct, Target::Method(_)).then(|| self.locals["this"]));
-                if launching {
+                let dispatched = if launching {
                     let id = self.syms.task_count.get();
                     self.syms.task_count.set(id + 1);
                     let captured = receiver.into_iter().chain(ordered).collect::<Vec<_>>();
@@ -1526,7 +1535,15 @@ impl<'a> Frame<'a> {
                     )
                 } else {
                     self.dispatch(&call.target, receiver, ordered)
+                };
+                if let Some((binding, result, branch)) = guarded {
+                    writeln!(self.code, "{result}={dispatched};").unwrap();
+                    self.release(branch, None);
+                    self.code.push_str("}\n");
+                    self.locals.remove(&binding.name);
+                    return result;
                 }
+                dispatched
             }
             ExprKind::Member(base, access) => {
                 if let Some(method) = self.syms.ir.bound_methods.get(&(e as *const _ as usize)) {

@@ -179,7 +179,7 @@ impl Checker<'_> {
         let captures = captures.borrow().clone();
         for (name, (_, mutable)) in &captures {
             if *mutable && let Some((_, id)) = scope.origins.get(name) {
-                self.boxed.insert(*id);
+                self.boxed.to_mut().insert(*id);
             }
         }
         self.closures
