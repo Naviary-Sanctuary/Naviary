@@ -19,6 +19,7 @@ const nextSlot: int[] = [0]
 const loops: int[] = [0]
 const code: string[] = []
 const lines: int[] = [0]
+const intIs32: bool[] = [false]
 
 func peek() -> string { return tokens[cursor[0]] }
 func consume() -> string {
@@ -50,6 +51,7 @@ func readType() -> string {
         need(">")
         t = "Result<" + ok + "," + error + ">"
     } else if t != "int" && t != "i32" && t != "bool" && t != "string" && t != "void" { panic("unknown type " + t) }
+    if t == "i32" && intIs32[0] {t = "int"}
     while take("[") {
         if t == "void" { panic("void array element") }
         need("]")
@@ -321,18 +323,22 @@ func precedence(op: string) -> int {
     if op == "=" {return 1}
     if op == "||" {return 2}
     if op == "&&" {return 3}
-    if op == "==" || op == "!=" {return 4}
-    if op == "<" || op == "<=" || op == ">" || op == ">=" {return 5}
-    if op == "+" || op == "-" {return 6}
-    if op == "*" || op == "/" || op == "%" {return 7}
+    if op == "==" || op == "!=" {return 5}
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {return 6}
+    if op == "+" || op == "-" {return 7}
+    if op == "*" || op == "/" || op == "%" {return 8}
     return 0
 }
 func call(name: string, spelling: string) -> string[] {
+    const sig = find(functions, functions.length(), name)
     let args: string[][] = []
     if !take(")") {
         let done = false
         while !done {
-            args.append(expression(1, false))
+            const next = args.length()*2 + 4
+            let hint = ""
+            if next < sig.length() {hint = sig[next]}
+            args.append(expression(1, false, hint))
             done = take(")")
             if !done {need(",")}
         }
@@ -359,7 +365,6 @@ func call(name: string, spelling: string) -> string[] {
         }
         return temporary("na_builtin(\"" + name + "\",(NaValue[])\{" + values + "\}," + toString(count) + ")", ty)
     }
-    const sig = find(functions, functions.length(), name)
     if sig.length() == 0 {panic("unknown function " + spelling)}
     if args.length()*2+3 != sig.length() {panic("wrong argument count for " + spelling)}
     let code = "f_" + name + "("
@@ -372,10 +377,12 @@ func call(name: string, spelling: string) -> string[] {
     }
     return temporary(code + ")", sig[1])
 }
-func atom(discard: bool) -> string[] {
-    const t = consume()
+func atom(discard: bool, hint: string) -> string[] {
+    let t = consume()
+    const negative = t == "-" && "0123456789".contains(peek().at(0))
+    if negative {t = consume()}
     if t == "match" {
-        const subject = expression(1, false)
+        const subject = expression(1, false, "")
         const ty = subject[0]
         if ty.length() < 10 || ty.at(0) != "R" || ty.at(ty.length()-1) != ">" {panic("expected Result in match")}
         let okType = ""
@@ -420,7 +427,7 @@ func atom(discard: bool) -> string[] {
                 }
             }
             need("=>")
-            const arm = expression(1, false)
+            const arm = expression(1, false, hint)
             if result[0] == "$never" || result[0] == "i32" && arm[0] == "int" {result[0] = arm[0]}
             if discard && result[0] != arm[0] && arm[0] != "$never" && (result[0] != "int" || arm[0] != "i32") {result[0] = "$discard"}
             else {compatible(result[0], arm[0])}
@@ -432,18 +439,20 @@ func atom(discard: bool) -> string[] {
         return result
     }
     if t == "(" {
-        const v = expression(1, discard)
+        const v = expression(1, discard, hint)
         need(")")
         return v
     }
     if t == "[" {
-        let itemType = ""
+        let expected = ""
+        if hint.length() > 2 && hint.at(hint.length()-1) == "]" {expected = element(hint)}
+        let itemType = expected
         const value = temporary("na_array(NULL,0)", "[]")
         if !take("]") {
             let done = false
             while !done {
-                const v = expression(1, false)
-                if itemType == "" {itemType = v[0]}
+                const v = expression(1, false, expected)
+                if itemType == "" || expected == "" && itemType == "i32" && v[0] == "int" {itemType = v[0]}
                 compatible(itemType,v[0])
                 writeInstruction("na_append(" + value[1] + "," + v[1] + ");")
                 done = take("]")
@@ -453,10 +462,19 @@ func atom(discard: bool) -> string[] {
         value[0] = itemType + "[]"
         return value
     }
-    if t == "!" || t == "-" {
-        const v = expression(8, false)
+    if t == "!" || t == "-" || t == "+" {
+        const v = expression(9, false, "")
         if t == "!" {compatible("bool",v[0])} else {compatible("int",v[0])}
-        return temporary("na_unary(\"" + t + "\"," + v[1] + ")",v[0])
+        let code = "na_unary(\"" + t + "\"," + v[1] + ")"
+        if v[0] == "i32" {code = "na_number_cast("+code+",32)"}
+        const result = temporary(code,v[0])
+        if v[0] == "int" {writeInstruction("if(sizeof(intptr_t)==4)"+result[1]+"=na_number_cast("+result[1]+",32);")}
+        if t == "-" && v[2] == "integer" && (v[4] == "" || v[3] != "9223372036854775808") {
+            result[2] = "negated integer"
+            result[3] = v[3]
+            if v[4] == "" {result[4] = "-"}
+        }
+        return result
     }
     if t == "true" || t == "false" {return temporary("na_bool("+t+")","bool")}
     if t.at(0) == "\"" {return temporary("na_string("+t+",sizeof("+t+")-1)","string")}
@@ -470,8 +488,21 @@ func atom(discard: bool) -> string[] {
             i = i+1
         }
         if digits == "" {digits = "0"}
-        if digits.length() > 19 || digits.length() == 19 && digits > "9223372036854775807" {panic("integer literal out of range")}
-        return temporary("na_int(INT64_C("+digits+"))","int")
+        let limit = "9223372036854775807"
+        let sign = ""
+        if negative {sign = "-"; limit = "9223372036854775808"}
+        if intIs32[0] {
+            limit = "2147483647"
+            if negative {limit = "2147483648"}
+        }
+        if digits.length() > limit.length() || digits.length() == limit.length() && digits > limit {panic("integer literal out of range")}
+        let constant = sign + "INT64_C(" + digits + ")"
+        if negative && digits == "9223372036854775808" {constant = "INT64_MIN"}
+        const value = temporary("na_int("+constant+")","int")
+        value[2] = "integer"
+        value[3] = digits
+        value[4] = sign
+        return value
     }
     let binding = find(locals, active[0], t)
     if binding.length() == 0 {
@@ -505,13 +536,32 @@ func atom(discard: bool) -> string[] {
     return value
 }
 
-func expression(minimum: int, discard: bool) -> string[] {
-    let left = atom(discard)
+func expression(minimum: int, discard: bool, hint: string) -> string[] {
+    let atomHint = hint
+    // A context applies to the complete expression, including a parenthesized literal or array.
+    if hint != "" && (peek() == "(" || peek() == "[" || peek() == "match") {
+        let end = cursor[0] + 1
+        let depth = 1
+        if peek() == "match" {
+            while tokens[end] != "\{" && tokens[end] != "$end" {end = end + 1}
+            if tokens[end] == "\{" {end = end + 1}
+        }
+        while depth > 0 && tokens[end] != "$end" {
+            const t = tokens[end]
+            if t == "(" || t == "[" || t == "\{" {depth = depth + 1}
+            if t == ")" || t == "]" || t == "\}" {depth = depth - 1}
+            end = end + 1
+        }
+        const next = tokens[end]
+        if next == "." || next == "[" || next == "as" && minimum <= 4 || precedence(next) >= minimum {atomHint = ""}
+        if hint == "i32 operand" && peek() == "match" {atomHint = ""}
+    }
+    let left = atom(discard, atomHint)
     let more = true
     while more {
         if left[0] == "$discard" && (peek() == "[" || peek() == "." || peek() == "as" || precedence(peek()) >= minimum) {panic("incompatible Result match arms")}
         if take("[") {
-            const index = expression(1, false)
+            const index = expression(1, false, "")
             compatible("int",index[0])
             need("]")
             const container = left[1]
@@ -527,7 +577,9 @@ func expression(minimum: int, discard: bool) -> string[] {
                 if left[0] != "string" {element(left[0])}
                 left = temporary("na_length("+left[1]+")","int")
             } else {
-                const arg = expression(1, false)
+                let expected = ""
+                if method == "append" {expected = element(left[0])}
+                const arg = expression(1, false, expected)
                 need(")")
                 if method == "append" {
                     compatible(element(left[0]),arg[0])
@@ -542,32 +594,36 @@ func expression(minimum: int, discard: bool) -> string[] {
                     left = temporary("na_builtin(\"string.contains\",(NaValue[])\{"+left[1]+","+arg[1]+"\},2)","bool")
                 } else {panic("unknown method " + method)}
             }
-        } else if take("as") {
+        } else if minimum <= 4 && take("as") {
             const dest = readType()
             compatible("int",dest)
             compatible("int",left[0])
             if dest == "i32" {left = temporary("na_number_cast("+left[1]+",32)",dest)}
-            else {left[0]=dest}
+            else {left[0]=dest; left[2]=""}
         } else if precedence(peek()) >= minimum {
             const op = consume()
             if op == "=" {
-                const right = expression(1, false)
+                const right = expression(1, false, left[0])
                 compatible(left[0],right[0])
                 if left[2] == "let" {writeInstruction(left[3]+"="+right[1]+";")}
                 else if left[2] == "index" {writeInstruction("na_set_index("+left[3]+","+left[4]+","+right[1]+");")}
                 else {panic("assignment requires a mutable variable or array index")}
+                right[0] = left[0]
+                right[2] = ""
                 left = right
             } else if op == "&&" || op == "||" {
                 compatible("bool",left[0])
                 const result = temporary(left[1],"bool")
                 if op == "&&" {writeInstruction("if("+result[1]+".as.i)\{")}
                 else {writeInstruction("if(!"+result[1]+".as.i)\{")}
-                const right = expression(precedence(op)+1, false)
+                const right = expression(precedence(op)+1, false, "")
                 compatible("bool",right[0])
                 writeInstruction(result[1]+"="+right[1]+";\}")
                 left = result
             } else {
-                const right = expression(precedence(op)+1, false)
+                let operandHint = ""
+                if left[0] == "i32" {operandHint = "i32 operand"}
+                const right = expression(precedence(op)+1, false, operandHint)
                 let ty = left[0]
                 if ty == "i32" && right[0] == "int" {ty = "int"}
                 compatible(ty,right[0])
@@ -580,8 +636,16 @@ func expression(minimum: int, discard: bool) -> string[] {
                 let code = "na_binary(\""+op+"\","+left[1]+","+right[1]+")"
                 if ty == "i32" {code = "na_number_cast("+code+",32)"}
                 left = temporary(code,ty)
+                if ty == "int" {writeInstruction("if(sizeof(intptr_t)==4)"+left[1]+"=na_number_cast("+left[1]+",32);")}
             }
         } else {more = false}
+    }
+    if (hint == "i32" || hint == "i32 operand") && left[2] == "integer" || hint == "i32" && left[2] == "negated integer" {
+        let limit = "2147483647"
+        if left[4] == "-" {limit = "2147483648"}
+        const digits = left[3]
+        if digits.length() > 10 || digits.length() == 10 && digits > limit {panic("integer literal out of range for i32")}
+        left[0] = "i32"
     }
     return left
 }
@@ -601,7 +665,7 @@ func emitReturn(slot: string) {
     writeInstruction("na_leave(&frame);return "+slot+";")
 }
 func conditional(resultType: string) -> bool {
-    const condition = expression(1, false)
+    const condition = expression(1, false, "")
     compatible("bool",condition[0])
     writeInstruction("if("+condition[1]+".as.i)")
     const thenExits = block(resultType,false)
@@ -625,7 +689,7 @@ func block(resultType: string, tail: bool) -> bool {
             let ty = ""
             if take(":") {ty = readType()}
             need("=")
-            const init = expression(1, false)
+            const init = expression(1, false, ty)
             if ty == "" {ty = init[0]}
             compatible(ty,init[0])
             if ty == "[]" || ty == "void" {panic("binding requires a concrete type")}
@@ -636,7 +700,7 @@ func block(resultType: string, tail: bool) -> bool {
                 compatible("void",resultType)
                 emitReturn("na_nil()")
             } else {
-                const v = expression(1, false)
+                const v = expression(1, false, resultType)
                 compatible(resultType,v[0])
                 emitReturn(v[1])
             }
@@ -646,7 +710,7 @@ func block(resultType: string, tail: bool) -> bool {
             if branch {exits = true}
         } else if take("while") {
             writeInstruction("for(;;)\{na_safepoint();")
-            const condition = expression(1, false)
+            const condition = expression(1, false, "")
             compatible("bool",condition[0])
             writeInstruction("if(!"+condition[1]+".as.i)break;")
             loops[0] = loops[0]+1
@@ -657,8 +721,17 @@ func block(resultType: string, tail: bool) -> bool {
             if loops[0] == 0 {panic("loop control outside loop")}
             writeInstruction(consume()+";")
         } else {
-            const v = expression(1, true)
+            const begin = cursor[0]
+            const slots = nextSlot[0]
+            const instructions = lines[0]
+            let v = expression(1, true, "")
             if tail && peek() == "\}" && resultType != "void" {
+                if resultType != v[0] {
+                    cursor[0] = begin
+                    nextSlot[0] = slots
+                    lines[0] = instructions
+                    v = expression(1, false, resultType)
+                }
                 compatible(resultType,v[0])
                 emitReturn(v[1])
                 exits = true
@@ -765,7 +838,7 @@ func emit() {
         need(":")
         const ty=readType()
         need("=")
-        const init=expression(1, false)
+        const init=expression(1, false, ty)
         compatible(ty,init[0])
         writeInstruction(globals[i][2]+"="+init[1]+";")
         i=i+1
@@ -774,6 +847,8 @@ func emit() {
     print("na_leave(&frame);NaValue status=f_main();na_leave(&global);na_shutdown();return status.tag==NA_INT?(int)status.as.i:0;\}")
 }
 func main() {
+    // The seed and every native stage use the same target's wrapping int arithmetic.
+    intIs32[0] = 2147483647 + 1 < 0
     print("#include \"naviary.h\"")
     print("#include <stdio.h>")
     print("#ifdef _WIN32\n#include <io.h>\n#include <fcntl.h>\n#endif")

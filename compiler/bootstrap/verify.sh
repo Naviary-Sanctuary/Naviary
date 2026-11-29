@@ -10,9 +10,6 @@ trap 'exit 1' HUP INT TERM
 
 "$seed_compiler" runtime "$work/runtime"
 "$seed_compiler" build "$base/compiler.navi" -o "$work/stage0"
-"$seed_compiler" build "$base/flock.navi" -o "$work/reference"
-"$work/reference" > "$work/expected"
-test "$(cat "$work/expected")" = "Flock total 42"
 
 for stage in 1 2 3; do
     previous=$((stage-1))
@@ -26,28 +23,49 @@ for stage in 1 2 3; do
     fi
 done
 
-"$work/stage3" < "$base/flock.navi" > "$work/flock.c"
-"$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/flock.c" \
-    "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/flock"
-"$work/flock" > "$work/actual"
-cmp "$work/expected" "$work/actual"
+for sample in flock width; do
+    "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
+    "$work/reference" > "$work/expected"
+    if [ "$sample" = flock ]; then test "$(cat "$work/expected")" = "Flock total 42"; fi
+    "$work/stage3" < "$base/$sample.navi" > "$work/$sample.c"
+    "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
+        "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/$sample"
+    "$work/$sample" > "$work/actual"
+    cmp "$work/expected" "$work/actual"
+done
 
-for test in type name arity totality mutation range; do
+for test in type name arity totality mutation range upper lower; do
     case "$test" in
         type) source='func main() { let n: int = "bird" }'; diagnostic='expected int, found string' ;;
         name) source='func main() { print(unknown) }'; diagnostic='unknown variable unknown' ;;
         arity) source='func id(n: int) -> int {n} func main() { id() }'; diagnostic='wrong argument count for id' ;;
         totality) source='func missing(n: int) -> int { if n > 0 {return n} } func main() {}'; diagnostic='missing return in missing' ;;
         mutation) source='func main() { const n = 1; n = 2 }'; diagnostic='assignment requires a mutable variable' ;;
+        upper) source='func main() { const n: i32 = 2147483648; print(n) }'; diagnostic='integer literal out of range' ;;
+        lower) source='func main() { const n: i32 = -2147483649; print(n) }'; diagnostic='integer literal out of range' ;;
         range) source='func main() { print(9223372036854775808) }'; diagnostic='integer literal out of range' ;;
     esac
+    printf '%s\n' "$source" > "$work/invalid.navi"
+    if "$seed_compiler" check "$work/invalid.navi" > /dev/null 2>&1; then
+        echo "seed accepted invalid $test program" >&2
+        exit 1
+    fi
     if printf '%s\n' "$source" | "$work/stage3" > /dev/null 2> "$work/error"; then
         echo "bootstrap accepted invalid $test program" >&2
         exit 1
     fi
     grep -Fq "$diagnostic" "$work/error"
 done
-echo "Stages 1, 2 and 3 produced identical C and native binaries. The native sample matched the seed compiler. Six invalid programs were rejected."
+# These programs change validity when int aliases i32.
+for source in 'func main() { print(2147483648) }' 'func value(n: int) -> i32 {n} func main() {print(value(1))}' 'func first(a: i32[]) -> int {a[0]} func main() {let a: int[] = [1]; print(first(a))}'; do
+    printf '%s\n' "$source" > "$work/target.navi"
+    seed_status=0
+    stage_status=0
+    "$seed_compiler" check "$work/target.navi" > /dev/null 2>&1 || seed_status=$?
+    "$work/stage3" < "$work/target.navi" > /dev/null 2>&1 || stage_status=$?
+    test "$seed_status" -eq "$stage_status"
+done
+echo "Stages 1, 2 and 3 produced identical C and native binaries. Both native samples matched the seed compiler. Both compilers rejected eight invalid programs."
 
 mkdir -p "$work/src/nest" "$work/reference-run" "$work/bootstrap-run"
 cat > "$work/src/nest/bird.nv" <<'NAVI'

@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strconv"
-	"time"
+	"testing"
 )
 
 type node struct {
@@ -49,6 +49,8 @@ func main() {
 	if mode == "deferred" {
 		debug.SetGCPercent(-1)
 	}
+	// The Go benchmark clock uses QueryPerformanceCounter for sub-tick Windows workloads.
+	var timer testing.B
 	var base, after runtime.MemStats
 	runtime.ReadMemStats(&base)
 	if mode == "collect-live" || mode == "collect-half" {
@@ -62,9 +64,9 @@ func main() {
 				nodes[i+1] = nil
 			}
 		}
-		begin := time.Now()
+		timer.StartTimer()
 		runtime.GC()
-		elapsed := time.Since(begin)
+		elapsed := timer.Elapsed()
 		runtime.ReadMemStats(&after)
 		if after.NumGC != base.NumGC+1 {
 			panic("expected one complete collection")
@@ -85,14 +87,14 @@ func main() {
 		if step == 2 && freed < int64(n/2)*4096 {
 			panic("discarded payload retained")
 		}
-		fmt.Printf("mode=%s payload_MiB=%d elapsed_ms=%.3f retained=%d reclaimed_bytes=%d heap_inuse_before=%d heap_inuse_after=%d checksum=%d\n",
+		fmt.Printf("mode=%s payload_MiB=%d elapsed_ms=%.6f retained=%d reclaimed_bytes=%d heap_inuse_before=%d heap_inuse_after=%d checksum=%d\n",
 			mode, mib, float64(elapsed)/1e6, n/step, freed, base.HeapInuse, after.HeapInuse, sum)
 		runtime.KeepAlive(nodes)
 		return
 	}
 	var sum int64
 	ops := 4 * n
-	begin := time.Now()
+	timer.StartTimer()
 	var done chan struct{}
 	if mode == "forced" {
 		done = make(chan struct{})
@@ -110,7 +112,7 @@ func main() {
 	if done != nil {
 		<-done
 	}
-	elapsed := time.Since(begin)
+	elapsed := timer.Elapsed()
 	runtime.ReadMemStats(&after)
 	if sum != int64(ops)*4096 || result == nil {
 		panic("incorrect graph checksum")
@@ -119,7 +121,7 @@ func main() {
 	if mode == "forced" && cycles == 0 || mode == "deferred" && cycles != 0 {
 		panic("unexpected collection count")
 	}
-	fmt.Printf("mode=%s payload_MiB=%d live_heap_bytes=%d operations=%d elapsed_ms=%.3f cycles=%d pause_total_us=%.1f checksum=%d\n",
+	fmt.Printf("mode=%s payload_MiB=%d live_heap_bytes=%d operations=%d elapsed_ms=%.6f cycles=%d pause_total_us=%.1f checksum=%d\n",
 		mode, mib, base.HeapAlloc, ops, float64(elapsed)/1e6, cycles, float64(after.PauseTotalNs-base.PauseTotalNs)/1e3, sum)
 	period := n
 	if n%8191 == 0 {

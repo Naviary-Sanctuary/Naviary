@@ -1,0 +1,30 @@
+const limit: i32 = 2147483647
+const edge: i32[] = [1, -2147483648]
+
+func increment(value: i32) -> i32 {value + 1}
+func answer() -> i32 {42}
+func flock() -> i32[] {[1, -2]}
+func echo(value: i32) -> i32 {return value}
+
+func main() {
+    let n: i32 = 1
+    n = -2147483648
+    let values: i32[][] = [[2]]
+    values[0].append(3)
+    values[0][0] = 4
+    print(increment(limit))
+    print(-n)
+    print(+n)
+    print(limit * 2)
+    print(n / -1)
+    print(n % -1)
+    const widened: int = limit + 1
+    print(widened)
+    print(1 + limit)
+    print(1 + limit as i32)
+    print(echo(7) + answer())
+    print(edge[1])
+    print(flock()[1])
+    print(values[0][0] + values[0][1])
+    print(2147483647 + 1)
+}

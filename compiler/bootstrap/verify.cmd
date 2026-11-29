@@ -20,22 +20,24 @@ pushd "%sources%" || exit /b 1
 if errorlevel 1 goto done
 "%compiler%" build compiler.navi -o "%work%\stage0.exe"
 if errorlevel 1 goto done
-"%compiler%" build flock.navi -o "%work%\reference.exe"
-if errorlevel 1 goto done
 for %%S in (1 2 3) do (
     call :stage %%S
     if errorlevel 1 goto done
 )
-"%work%\stage3.exe" < flock.navi > "%work%\flock.c"
-if errorlevel 1 goto done
-"%CLANG%" -std=c11 -O2 -Wall -Werror -I"%work%" "%work%\flock.c" "%work%\libnaviary_runtime.a" -Wl,-Bstatic,-lwinpthread,-Bdynamic -pthread -lm -o "%work%\flock.exe"
-if errorlevel 1 goto done
-"%work%\reference.exe" > "%work%\expected"
-if errorlevel 1 goto done
-"%work%\flock.exe" > "%work%\actual"
-if errorlevel 1 goto done
-"%compare%" %binary% "%work%\expected" "%work%\actual" > nul
-if errorlevel 1 goto done
+for %%S in (flock width) do (
+    "%compiler%" build %%S.navi -o "%work%\reference.exe"
+    if errorlevel 1 goto done
+    "%work%\stage3.exe" < %%S.navi > "%work%\sample.c"
+    if errorlevel 1 goto done
+    "%CLANG%" -std=c11 -O2 -Wall -Werror -I"%work%" "%work%\sample.c" "%work%\libnaviary_runtime.a" -Wl,-Bstatic,-lwinpthread,-Bdynamic -pthread -lm -o "%work%\sample.exe"
+    if errorlevel 1 goto done
+    "%work%\reference.exe" > "%work%\expected"
+    if errorlevel 1 goto done
+    "%work%\sample.exe" > "%work%\actual"
+    if errorlevel 1 goto done
+    "%compare%" %binary% "%work%\expected" "%work%\actual" > nul
+    if errorlevel 1 goto done
+)
 echo Three Windows bootstrap stages produced identical C and EXE bytes. Sample output matched the seed byte for byte.
 :done
 set "result=%errorlevel%"

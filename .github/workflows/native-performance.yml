@@ -92,6 +92,32 @@ jobs:
           & .\compiler\bootstrap\verify.cmd $compiler
           exit $LASTEXITCODE
 
+      - name: 32-bit Windows bootstrap and heap checks
+        if: matrix.host == 'windows-2025'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = Split-Path $env:CLANG
+          $env:CLANG = Join-Path $bin 'i686-w64-mingw32-clang.exe'
+          $env:CARGO_TARGET_I686_PC_WINDOWS_GNULLVM_LINKER = $env:CLANG
+          $env:PATH = "$(Join-Path $bin '../i686-w64-mingw32/bin');$env:PATH"
+          $target = 'i686-pc-windows-gnullvm'
+          rustup target add $target
+          cargo build --release --locked --manifest-path compiler/Cargo.toml --target $target --target-dir build/native-qualification
+          $compiler = (Resolve-Path "build/native-qualification/$target/release/naviary.exe").Path
+          & .\compiler\bootstrap\verify.cmd $compiler
+          & .\compiler\tests\windows_host.cmd $compiler
+          foreach ($case in @(@('churn', '2457075200'), @('live', '262144 34359607296'))) {
+            $name, $expected = $case
+            $out = "build/native-qualification/$name-x86.exe"
+            & $compiler build "compiler/benches/$name.navi" -o $out
+            foreach ($pass in 1..3) {
+              $actual = (& $out) -join "`n"
+              if ($actual -cne $expected) { throw "$name returned $actual, expected $expected" }
+              Write-Output "PE32 $name pass $pass returned $actual"
+            }
+          }
+
       - name: Graph mutation and forced collection
         run: |
           "$NAVIARY_PYTHON" compiler/benches/graph/compare.py --source "$NAVIARY_EXE" --mib 100 1024 --trials 3 --check-goals
