@@ -133,6 +133,8 @@ type Person = {
 }
 ```
 
+A structural view reads the public fields of the original value. A missing optional field reads as `nil`. A present field must have a compatible declared type, even when its current value is `nil`. For example, an object whose public field is declared `int?` fails an `is {label: string?}` test when that field is named `label`. A checked cast or implicit conversion through an interface raises a runtime type error on that mismatch. A structural view preserves object identity and follows changes made through other references. A later read of a nested view checks the replacement value against the requested type.
+
 ### Optional
 
 ```
