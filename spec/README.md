@@ -58,7 +58,7 @@ bool // true or false
 string  // UTF-8, immutable
 
 let name = "Naviary"
-let message = "Hello, {name}!"  // String interpolation
+let message = "Hello, {name}!"  // Interpolation expressions can contain string and character literals.
 let multiline = "
     This is a
     multiline string
@@ -682,7 +682,7 @@ while condition {
     doWork()
 }
 
-// while let
+// while let evaluates the subject once per iteration and binds names in the loop body.
 while let Ok(value) = someOperation() {
     doWork()
 }
@@ -697,7 +697,7 @@ loop {
 
 #### Pattern Matching
 
-A floating-point subject can match integer literals and integer ranges. Bounds use the same mixed integer and floating-point comparisons as the comparison operators, including for integers beyond the exact precision of the floating-point type. A NaN subject proceeds to the next arm when tested against an integer literal or range.
+A floating-point subject can match integer literals and integer ranges. Bounds use the same mixed integer and floating-point comparisons as the comparison operators, including for integers beyond the exact precision of the floating-point type. A NaN subject proceeds to the next arm when tested against an integer literal or range. A match expression takes its type from the arms that produce a value. An arm that returns from the enclosing function contributes no value to the match.
 
 ```naviary
 // Each match has one statically typed subject.
@@ -724,7 +724,7 @@ let role = match user {
     _ => "Regular"
 }
 
-// if let
+// if let accepts the patterns used by match. Bindings are local to the successful branch.
 if let Ok(value) = tryOperation() {
     print("Success: {value}")
 }

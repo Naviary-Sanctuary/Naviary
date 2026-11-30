@@ -2313,7 +2313,7 @@ func parsePattern()->MatchPattern {
                     node.from=at
                     if peek()!=".." && peek()!="..=" {break}
                     node.kind=consume()
-                    if node.kind==".." && " as => if , \} ] | ".contains(" "+peek()+" ") {break}
+                    if node.kind==".." && " as => if , \} ] | = ) ".contains(" "+peek()+" ") {break}
                 }
             }
         }
@@ -3241,7 +3241,9 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {result[1] = temporary(result[1],result[0])[1]}
         return result
     }
-    if t == "match" {
+    if t == "match" || t == "let" && hint == "$pattern" {
+        let conditionPattern:MatchPattern?=nil
+        if t == "let" {conditionPattern=parsePattern();need("=")}
         const subject = expression(1, false, "", false)
         let ty=subject[0]
         let patternType=ty
@@ -3255,18 +3257,22 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         }
         if (subject[2]=="let" || subject[2]=="const") && subject[5]!="" {patternType=subject[5]}
         const boolean = ty == "bool"
-        const result = temporary("na_nil()", "$never")
-        const taken = temporary("na_bool(false)","bool")[1]
+        let result=emptyRow
+        let taken=""
+        if conditionPattern==nil {
+            result=temporary("na_nil()","$never")
+            taken=temporary("na_bool(false)","bool")[1]
+            need("\{")
+        }
         const armLines:int[]=[]
         const armValues:string[][]=[]
         const patterns:MatchPattern[][]=[]
-        need("\{")
         const entered = reachable[0]
         let fallthrough = false
         let watched = noBindings
         let before = emptyRow
         let joined = emptyRow
-        if hasOptionals[0] {
+        if conditionPattern==nil && hasOptionals[0] {
             watched = []
             before = []
             joined = []
@@ -3282,27 +3288,29 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
                 i += 1
             }
         }
-        while !take("\}") {
+        while conditionPattern!=nil || !take("\}") {
             reachable[0] = entered
             let i = 0
             while i < watched.length() {watched[i][4] = before[i];i += 1}
             const start=active[0]
             const outerArrow=armArrow[0]
-            let at=cursor[0]
-            let nesting=0
-            while tokens[at]!="$end" {
-                const part=tokens[at]
-                if nesting==0 && part=="=>" {break}
-                if part=="(" || part=="[" || part=="\{" {nesting+=1}
-                if part==")" || part=="]" || part=="\}" {nesting-=1;if nesting<0 {break}}
-                at+=1
+            if conditionPattern==nil {
+                let at=cursor[0]
+                let nesting=0
+                while tokens[at]!="$end" {
+                    const part=tokens[at]
+                    if nesting==0 && part=="=>" {break}
+                    if part=="(" || part=="[" || part=="\{" {nesting+=1}
+                    if part==")" || part=="]" || part=="\}" {nesting-=1;if nesting<0 {break}}
+                    at+=1
+                }
+                armArrow[0]=at
+                writeInstruction("if(!"+taken+".as.i)\{")
             }
-            armArrow[0]=at
-            const node=parsePattern()
+            const node=conditionPattern ?? parsePattern()
             const names:string[][]=[]
-            writeInstruction("if(!"+taken+".as.i)\{")
             const test=matchTest(node,patternType,subject[1],names)
-            writeInstruction("if("+test+")\{")
+            if conditionPattern==nil {writeInstruction("if("+test+")\{")}
             for name in names {
                 let whole=provisionalType!=""
                 if whole && name[2]!=subject[1] {
@@ -3321,6 +3329,7 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
                     provisionalChecks[0]+=1
                 } else {bind(name[0],name[1],name[2],"pattern",start)}
             }
+            if conditionPattern!=nil {return temporary("na_bool("+test+")","bool")}
             const guarded=take("if")
             if guarded {
                 const guard=expression(1,false,"bool",false)
@@ -3534,23 +3543,11 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         value[2] = "nil literal"
         return value
     }
-    if t == "let" && hint == "$pattern" {
-        const variant = identifier()
-        if variant != "Ok" && variant != "Err" && variant != "Error" {panic("expected Result variant")}
+    if t == "$string" {
         need("(")
-        const name = identifier()
+        const value = expression(1,false,"",false)
         need(")")
-        need("=")
-        const subject = expression(1,false,"",false)
-        const payload = typePart(subject[0],variant)
-        let test = "na_is_ok("+subject[1]+")"
-        if variant != "Ok" {test = "!"+test}
-        const condition = temporary("na_bool("+test+")","bool")
-        condition[2] = "pattern"
-        condition[3] = name
-        condition[4] = payload
-        condition[5] = subject[1]
-        return condition
+        return value
     }
     if t == "$text" {
         need("(")
@@ -4710,6 +4707,7 @@ func emitReturn(slot: string) {
     } else {writeInstruction("\{NaValue value="+result+";na_leave(&frame.frame);free(allocated);return value;\}")}
 }
 func conditional(resultType: string, value: string[]) -> bool {
+    const outer = active[0]
     let condition: string[] = []
     if peek() == "let" {condition = atom(false,"$pattern",false,false)}
     else {condition = expression(1,false,"",false)}
@@ -4732,7 +4730,7 @@ func conditional(resultType: string, value: string[]) -> bool {
         before = []
         yes = []
         let i = 0
-        while i < active[0] {
+        while i < outer {
             const local = locals[i]
             const ty = local[1]
             if ty.at(ty.length()-1) == "?" {watched.append(local); before.append(local[4])}
@@ -4741,11 +4739,6 @@ func conditional(resultType: string, value: string[]) -> bool {
     }
     if inner != "" && condition[2] == "!=" {guarded[4] = "guard"}
     writeInstruction("if("+condition[1]+".as.i)\{")
-    const outer = active[0]
-    if condition[2] == "pattern" && condition[3] != "_" {
-        const payload = temporary("na_payload("+condition[5]+")",condition[4])
-        bind(condition[3],condition[4],payload[1],"const",outer)
-    }
     const thenExits = block(resultType,false,value,0)
     const thenEnd=lines[0]
     active[0] = outer
@@ -5068,10 +5061,6 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
                     compatible("bool",condition[0],"")
                     writeInstruction("if(!"+condition[1]+".as.i)break;")
                     op = condition[2]
-                    if op == "pattern" && condition[3] != "_" {
-                        const payload = temporary("na_payload("+condition[5]+")",condition[4])
-                        bind(condition[3],condition[4],payload[1],"const",conditionScope)
-                    }
                     natural = op != "true"
                     if op == "false" {reachable[0] = false}
                     if op == "!=" || op == "==" {
@@ -5729,7 +5718,8 @@ func emit() {
                                     token=tokens[at]
                                     at+=1
                                 }
-                                if token=="(" && at+2<cursor[0] && tokens[at].at(0)=="\"" && tokens[at+1]=="+" && tokens[at+2]=="$text" {
+                                if token=="$string" {
+                                    at+=1
                                     let rest=1
                                     while rest>0 && at<cursor[0] {
                                         if tokens[at]=="(" {rest+=1} else if tokens[at]==")" {rest-=1}

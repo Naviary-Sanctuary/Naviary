@@ -66,7 +66,7 @@ compiler/bootstrap/verify.sh compiler/target/release/naviary
 | [29](README.md#L606) | 메서드 체이닝 | 원문 StringBuilder의 연속 호출과 끝 개행을 포함한 문자열 결과. |
 | [30](README.md#L636) | 조건 | 원문 if/else if/else 표현식 및 조건이 참일 때의 메서드 호출. |
 | [31](README.md#L656) | 반복 | 포함·배타 범위, 배열 및 값·인덱스 열거, while, while let, loop와 break. |
-| [32](README.md#L696) | 패턴 | 원문 블록 전체를 실행합니다. 구조·배열·중간 나머지, 가드, 바인딩, 문자·열린 범위, 별칭·대안, 완전성 진단을 확인합니다. |
+| [32](README.md#L696) | 패턴 | 원문 블록 전체를 실행합니다. 구조·배열·중간 나머지, 가드, 바인딩, 문자·열린 범위, 별칭·대안, 완전성 진단을 확인합니다. 두 컴파일러에서 if let과 while let의 중첩 패턴, 바인딩 범위, 반복당 한 번의 평가, 조기 반환 분기가 있는 값의 타입 추론도 검사합니다. |
 | [33](README.md#L796) | Result | 원문의 내장형 형태 선언과 divide, 두 결과 생성자·match·if let. 별도의 사용자 정의 제네릭 열거형도 Cargo에서 실행합니다. |
 | [34](README.md#L830) | 오류 전파 | Result에서 성공 값 추출과 실패 조기 반환, match 분기의 return, Error/Err. 일반 옵셔널과 Result를 반환하지 않는 함수에서는 ?를 거부합니다. |
 | [35](README.md#L848) | 패닉 | 원문 함수는 정수값을 포함한 메시지와 종료 코드 1을 반환하며 다음 문장을 실행하지 않습니다. |

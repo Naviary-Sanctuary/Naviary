@@ -167,6 +167,26 @@ func main() {
 }
 
 #[test]
+fn inferred_match_uses_the_type_of_arms_that_return_a_value() {
+    let directory = BuildDir::create(&env::temp_dir()).unwrap();
+    let path = directory.path().join("returning.navi");
+    fs::write(
+        &path,
+        r#"func pick(n:int)->int{const y=if let 1=n{return 6}else{n+4};y}
+func decide(n:int)->string{const text=match n{1=>return "before",2=>return "also",_=>"after"};text}
+func main(){print(pick(1));print(pick(4));print(decide(1));print(decide(2));print(decide(4))}"#,
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_naviary"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{:?}", run.stderr);
+    assert_eq!(run.stdout, b"6\n8\nbefore\nalso\nafter\n");
+}
+
+#[test]
 fn match_coverage_preserves_correlations_in_nested_products() {
     let directory = BuildDir::create(&env::temp_dir()).unwrap();
     let path = directory.path().join("main.navi");

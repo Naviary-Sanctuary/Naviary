@@ -3583,17 +3583,16 @@ impl<'a> Checker<'a> {
                 scope.non_nil.retain(|id| inner.non_nil.contains(id));
             }
             let actual = self.expression(&arm.value, &mut inner, hint)?;
-            if !actual.is("$never") {
-                if let Some(facts) = &mut fallthrough {
-                    facts.retain(|id| inner.non_nil.contains(id));
-                } else {
-                    fallthrough = Some(inner.non_nil);
-                }
+            if actual.is("$never") {
+                continue;
+            }
+            if let Some(facts) = &mut fallthrough {
+                facts.retain(|id| inner.non_nil.contains(id));
+            } else {
+                fallthrough = Some(inner.non_nil);
             }
             if hint.is_some_and(|t| t.is("$discard")) {
-                if !actual.is("$never") {
-                    result = Type::named("void");
-                }
+                result = Type::named("void");
                 continue;
             }
             if let Some(t) = hint

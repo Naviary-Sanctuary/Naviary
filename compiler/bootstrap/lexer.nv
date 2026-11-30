@@ -111,7 +111,8 @@ export func lex(path: string) {
                 escaped = false
             } else if ch == "\\" {escaped = true}
             else if ch == "\{" {
-                if braces[depth-1] < 0 {tokens.append("(")}
+                // An interpolated string starts a literal, even after a callable expression.
+                if braces[depth-1] < 0 {tokens.append("$string");tokens.append("(")}
                 braces[depth-1] = 0
                 tokens.append(word+"\"")
                 tokens.append("+")

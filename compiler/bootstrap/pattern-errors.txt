@@ -14,3 +14,7 @@ unknown pattern field 'bad'	unknown pattern field bad	class Bird(name:string){}f
 non-exhaustive match on bool[]	non-exhaustive match on bool[]	func main(){print(match [true]{[true,...] if true=>1, []=>0,[false,...]=>2})}
 unrelated record pattern type	unrelated record pattern type	type Row={x:int};type Detailed={x:int,y:int};func main(){let a:Row={x:1};print(match a{Detailed{..}=>1,_=>0})}
 non-exhaustive match on Result<int, string>?	non-exhaustive match on Result<int,string>?	func check(x:Result<int,string>?)->int{match x{Ok(n)=>n,Err(_)=>0}}func main(){}
+alternative patterns must bind the same names	alternative patterns must bind the same names	func main(){if let [a] | [b,c]=[1,2] {print(a)}}
+undefined variable 'x'	unknown variable x	func main(){while let [x]=[3] {break};print(x)}
+expected expression	expected a literal pattern	func main(){if let 3..= = 4 {print(1)}}
+expected '=>'	expected =>, found =	func main(){print(match 4 {3.. = 5=>1,_=>0})}

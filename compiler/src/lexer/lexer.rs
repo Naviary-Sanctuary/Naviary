@@ -174,6 +174,13 @@ impl<'source> Lexer<'source> {
                 '\\' if depth == 0 => {
                     self.advance();
                 }
+                '\'' if depth > 0 => {
+                    // Let the character token consume any quote or brace it contains.
+                    self.position -= 1;
+                    if self.next_token().kind() != TokenKind::Character {
+                        return false;
+                    }
+                }
                 '"' if depth == 0 => return true,
                 '"' if !self.string_end() => return false,
                 '{' => depth += 1,

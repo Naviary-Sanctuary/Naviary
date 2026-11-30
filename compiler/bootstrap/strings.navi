@@ -23,4 +23,18 @@ second")
     print('\0'.length())
     print('\''+"'")
     print(3/* '/' and "🦜" are inside this comment */+4)
+    const caption:func(bool)->string = loud=>{
+        let bird = "Rio"
+        if loud {bird="Sol"}
+        "{bird}!"
+    }
+    print(caption(true))
+    print(caption
+        (false))
+    const mark:func(string)->string = value=>"called {value}"
+    const untouched:func()->string = ()=>{
+        mark
+        "value={2}"
+    }
+    print(untouched())
 }

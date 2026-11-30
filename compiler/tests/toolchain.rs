@@ -2,6 +2,30 @@ use compiler::driver::BuildDir;
 use std::{env, fs, process::Command};
 
 #[test]
+fn formatting_preserves_character_literals_inside_interpolations() {
+    let dir = BuildDir::create(&env::temp_dir()).unwrap();
+    let path = dir.path().join("main.navi");
+    let cli = env!("CARGO_BIN_EXE_naviary");
+    let literal = r#""새{'{'}{same<string>('"')}{8 >>> 1}{'}' + "끝"}""#;
+    fs::write(
+        &path,
+        format!("func same<T>(x:T)->T{{x}} func main(){{print({literal})}}"),
+    )
+    .unwrap();
+    let original = Command::new(cli).arg("run").arg(&path).output().unwrap();
+    assert!(original.status.success(), "{:?}", original.stderr);
+    assert_eq!(original.stdout, "새{\"4}끝\n".as_bytes());
+    for args in [&["fmt"][..], &["fmt", "--check"], &["check"]] {
+        let checked = Command::new(cli).args(args).arg(&path).output().unwrap();
+        assert!(checked.status.success(), "{:?}", checked.stderr);
+    }
+    assert!(fs::read_to_string(&path).unwrap().contains(literal));
+    let formatted = Command::new(cli).arg("run").arg(&path).output().unwrap();
+    assert!(formatted.status.success(), "{:?}", formatted.stderr);
+    assert_eq!(formatted.stdout, original.stdout);
+}
+
+#[test]
 fn local_packages_formatter_and_isolated_test_processes_share_the_public_cli() {
     let dir = BuildDir::create(&env::temp_dir()).unwrap();
     let path = dir.path();

@@ -1759,7 +1759,12 @@ impl<'s> Parser<'s> {
         let start = self.atom()?;
         if matches!(self.word(), ".." | "..=") {
             let inclusive = self.advance() == "..=";
-            if !inclusive && matches!(self.word(), "as" | "=>" | "if" | "," | "}" | "]" | "|") {
+            if !inclusive
+                && matches!(
+                    self.word(),
+                    "as" | "=>" | "if" | "," | "}" | "]" | "|" | "=" | ")"
+                )
+            {
                 Ok(Pattern::OpenRange(start))
             } else {
                 Ok(Pattern::Range(start, self.atom()?, inclusive))

@@ -27,6 +27,30 @@ func run(a:int[])->string {
 type MaybeResult=Result<int,string>?
 func optional(r:MaybeResult?)->int? { match r {Ok(v)=>v,Err(_)=>nil,nil=>-1} }
 func main() {
+    let reads=0
+    let matches=0
+    const count=41
+    const empty:int[]=[]
+    const rows=[[1,2],[3],[4,5]]
+    while let [count,...rest]={reads+=1;if reads<=rows.length() {rows[reads-1]} else {empty}} {
+        if count==1 {continue}
+        matches+=count+rest.length()
+        if count==4 {break}
+    }
+    if reads!=3 || matches!=8 || count!=41 {panic("incorrect conditional array pattern")}
+    const missing:MaybeResult=nil
+    if let Ok(_) | Err(_)=missing {panic("nil matched a Result variant")}
+    if let nil as entire=missing {if entire!=nil {panic("incorrect nil pattern binding")}}
+    else {panic("missing conditional nil branch")}
+    let rangeValue=5
+    let rangeVisits=0
+    while let 3.. = rangeValue {rangeVisits+=1;rangeValue-=1}
+    if rangeVisits!=3 || rangeValue!=2 {panic("incorrect open while range")}
+    if let 3.. = rangeValue {panic("incorrect open if range")}
+    const rangeResult:Result<int,string>=Ok(3)
+    if let Ok(3..)=rangeResult {} else {panic("missing range lower endpoint")}
+    if let Ok(4..)=rangeResult {panic("unexpected nested range match")}
+    if match rangeResult {Ok(3..)=>false,_=>true} {panic("incorrect open variant range")}
     let pairs:Result<(bool,bool)?,string>[]=[Ok(nil),Ok((false,true)),Err("error")]
     let checked=0
     for entry in pairs {
