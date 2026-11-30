@@ -10,7 +10,7 @@ Naviary is a statically typed native language with classes, structural records, 
 
 Build the Rust compiler with C11 Clang, pthreads and an archiver. On Windows, use LLVM-MinGW with the Universal CRT and its bundled winpthreads. The compiler embeds its matching runtime archive. Set `CLANG` and `AR` to select the toolchain.
 
-The compiler and its generated programs run on x86-64 and ARM64 on macOS, Linux and Windows. At `e523fb98`, 6 of six native hosts completed three rounds of the public language and roadmap tests. The concurrent collector met the graph, isolated collection and service targets together on 0 of six runners. [Official execution](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46356262873) · [Platform results](spec/performance.md)
+The compiler and its generated programs run on macOS, Linux and Windows on x86-64 and ARM64. At `0277497d`, 6 of six native runners passed three rounds of public language and roadmap checks. The collector met the combined graph, isolated collection and service targets on 0 of six runners. [Hosted run](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46360839843) · [Results and Go comparisons](spec/performance.md)
 
 ```sh
 cargo build --release --manifest-path compiler/Cargo.toml

@@ -80,11 +80,9 @@ compiler/bootstrap/verify.sh compiler/target/release/naviary
 
 ## 자체 컴파일러와 CLI의 현재 범위
 
-`e523fb98`의 macOS·Linux ARM64에서 두 컴파일러가 공개 명세 138개, 잘못된 프로그램 515개, 패키지·모듈 47개를 각각 3회 통과했습니다. 공식 64비트 러너는 6/6곳이 세 회차를 완료했습니다.  별도 i686 Wine 검증의 최초 seed 인벤토리 중 28.generics가 20초를 초과했습니다. 같은 제한의 직접 재검 세 번에서 기대 출력이 나왔습니다. 첫 전체 재실행에서는 01.i16, 23.is, 23.as, 24.class, 29.chain 다섯 건이 시간 제한을 넘었고, 첫 건은 호스트가 884초 동안 잠자기에 들어간 시간과 겹쳤습니다. 다섯 사례 모두 run·check·build·생성 파일 실행을 통과했고, 뒤이어 138개 전체를 세 번 통과했습니다. 아카이브에 실패 기록과 개별 시간이 남아 있습니다. [원자료](measurements/bootstrap-e523fb98.zip) · [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46356262873)
+`0277497d`의 두 컴파일러는 macOS·Linux ARM64의 전체 검사를 각각 세 번 통과했습니다. 독립 검사에서 구조 변환 95개 중 컴파일 단계에서 거부해야 하는 10개와 나머지 85개의 실행 결과가 일치했습니다. 여섯 네이티브 러너 중 6곳에서 언어 명세와 로드맵 검사를 세 번 완료했습니다. [원자료](measurements/bootstrap-0277497d.zip) · [플랫폼별 결과](measurements/native-gc-46360839843.zip)
 
-기존 레코드 뷰에서 더 좁은 타입으로 변환할 때 두 컴파일러가 중첩 필드의 현재 값을 검사합니다. 가변 객체를 다른 이름으로 참조해 중첩 필드를 교체한 뒤, 호환되지 않는 뷰를 인수로 넘기면 함수 본문에 진입하기 전에 실패합니다. 누락된 선택 필드, 변경 후 복구한 값, 선택하지 않은 필드, 배열·튜플·Result, 분기와 인수 평가 순서를 함께 검증했습니다. 재현 54개, 확장 관측 144개, 레코드 타입이 뒤에서 처음 등장하는 경우의 관측 12개가 기대값과 일치했습니다. [입력·출력 및 종료 코드](measurements/bootstrap-e523fb98.zip)
-
-같은 C 호스트로 `record.length`와 `record:group.length`가 키 개수 2를, 컴파일러가 리터럴 이름 조회에 쓰는 `record:length`가 필드값 7을 반환하는지 검사했습니다. 한글 필드 이름과 누락된 키 읽기, 공유 라이브러리와 원래 C 심볼도 확인했습니다. [호환성 자료](measurements/bootstrap-e523fb98.zip) · [직전 검증](https://github.com/Naviary-Sanctuary/Naviary/blob/bcfd5f2f04651d7edfb833b4beeef2f2045fd29d/spec/conformance.md)
+공개된 불변 필드의 타입이 요구한 스칼라 레코드와 정확히 일치할 때에는 컴파일 단계에서 변환이 안전함을 판단합니다. 선택 필드, 가변 필드, 타입 인자가 지워진 객체, 중첩 레코드에는 그 단축 처리를 적용하지 않습니다. 잘못된 변환은 호출 본문이나 다음 문장을 실행하기 전에 실패합니다. [이전 검증과 변환 계약](https://github.com/Naviary-Sanctuary/Naviary/blob/5e9a6ac2db22fa05b60bed92230b30b2a21ef7f3/spec/conformance.md)
 
 ### 이전 49848070 결과
 
