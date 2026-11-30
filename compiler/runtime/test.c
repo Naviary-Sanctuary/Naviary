@@ -78,6 +78,23 @@ int main(int argc, char **argv) {
     root[0] = na_nil();
     na_collect(true);
     assert(na_stats().objects == 0 && na_stats().bytes == 0);
+    root[0] = na_map();
+    root[1] = na_string("새", sizeof("새") - 1);
+    na_set_index(root[0], root[1], na_int(37));
+    root[1] = na_nil();
+    na_collect(true);
+    na_set_index(root[0], na_string("length", 6), na_int(7));
+    assert(na_builtin("record.length", &root[0], 1).as.i == 2);
+    assert(na_builtin("record:group.length", &root[0], 1).as.i == 2);
+    assert(na_builtin("record:length", &root[0], 1).as.i == 7);
+    NaStats before_reads = na_stats();
+    NaValue name_value = na_builtin("record:새", &root[0], 1);
+    assert(name_value.tag == NA_INT && name_value.as.i == 37);
+    assert(na_builtin("record:absent", &root[0], 1).tag == NA_NIL);
+    assert(na_stats().objects == before_reads.objects && na_stats().bytes == before_reads.bytes);
+    root[0] = na_nil();
+    na_collect(true);
+    assert(na_stats().bytes == 0);
     // A table can acquire its first reference after surviving as a scalar-only collection.
     root[0] = na_map();
     root[1] = na_map();

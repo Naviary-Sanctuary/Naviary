@@ -1,0 +1,15 @@
+interface Resident {}
+class Named(name: string): Resident {}
+class Counted(name: int): Resident {}
+class Shelf(mut resident: Resident, serial: int) {}
+type Card = {name?: string}
+type CatalogEntry = {resident: Card, serial: int}
+type DisplayEntry = {resident: Card}
+
+func main() {
+    const shelf = Shelf(Named("Rio"), 9)
+    const catalog: CatalogEntry = shelf
+    shelf.resident = Counted(3)
+    const display: DisplayEntry = catalog
+    print("converted")
+}

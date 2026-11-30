@@ -1764,8 +1764,7 @@ impl<'a> Frame<'a> {
         .unwrap();
         writeln!(
             self.code,
-            "if(!shape{label}) {result}=na_index({subject},na_string(\"{name}\",{}));",
-            name.len()
+            "if(!shape{label}) {result}=na_builtin(\"record:{name}\",&{subject},1);"
         )
         .unwrap();
         for (i, c) in self

@@ -984,6 +984,8 @@ static void finish_mark(bool rescan_roots) {
 static void *gc_worker(void *unused) {
     (void)unused;
     pthread_mutex_lock(&gc.lock);
+    gc.running = true;
+    pthread_cond_signal(&gc.changed);
     while (!gc.stopping) {
         if (gc.copying_snapshot) {
             if (gc.snapshot_half) {
@@ -1066,7 +1068,6 @@ void na_init(void) {
     else na_fail("invalid NAVIARY_GC_FIRST");
     gc.poll_at = gc.assist_at = gc.threshold;
     gc.major_target = gc.threshold * 4;
-    gc.running = true;
     gc.stopping = false;
     gc.generation = gc.mark_epoch = gc.remembered_epoch = 1;
     gc.phase = IDLE;
@@ -1081,7 +1082,11 @@ void na_init(void) {
     const char *verbose = getenv("NAVIARY_GC_VERBOSE");
     gc.verbose = verbose && strcmp(verbose, "0") != 0;
     for (size_t i = 0; i < 128; i++) pthread_mutex_init(&gc.edges[i], NULL);
+    // An idle worker must be waiting before the mutator can enter its first safepoint.
+    pthread_mutex_lock(&gc.lock);
     if (pthread_create(&gc.worker, NULL, gc_worker, NULL)) na_fail("cannot start GC thread");
+    while (!gc.running) pthread_cond_wait(&gc.changed, &gc.lock);
+    pthread_mutex_unlock(&gc.lock);
 }
 
 void na_enter(NaFrame *frame, NaValue *slots, size_t count, const uint64_t *bitmap) {
@@ -2514,6 +2519,11 @@ static NaValue file_io(NaValue filename, const NaValue *content) {
 }
 
 NaValue na_builtin(const char *name, const NaValue *args, size_t argc) {
+    if (argc == 1 && !strncmp(name, "record:", 7) && !strchr(name + 7, '.')) {
+        // A read-only map probe compares the bytes and never retains its lookup key.
+        NaObj field = {.kind=STRING, .length=strlen(name + 7), .data.bytes=(char *)(name + 7)};
+        return na_index(args[0], (NaValue){NA_REF, {.p=&field}});
+    }
     if (!strcmp(name, "std.bootstrap.resolvePath") && argc == 3) {
         const char *base = string_bytes(args[0]), *part = string_bytes(args[1]);
         size_t prefix = args[0].as.p->length, length = args[1].as.p->length;

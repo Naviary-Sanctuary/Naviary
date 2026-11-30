@@ -23,16 +23,16 @@ for stage in 1 2 3; do
     fi
 done
 
-for sample in unicode foreign generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records record_projection; do
+for sample in unicode foreign generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records record_projection record_reprojection; do
     printf 'Checking %s with both compilers\n' "$sample"
     "$seed_compiler" build "$base/$sample.navi" -o "$work/reference"
     (cd "$base" && "$work/stage3" < "$sample.navi") > "$work/$sample.c"
     "$cc" -std=c11 -O2 -Wall -Werror -I"$work/runtime" "$work/$sample.c" \
         "$work/runtime/libnaviary_runtime.a" -pthread -lm -o "$work/$sample"
-    if [ "$sample" = global_cycle ] || [ "$sample" = spread_length ] || [ "$sample" = record_projection ]; then
+    if [ "$sample" = global_cycle ] || [ "$sample" = spread_length ] || [ "$sample" = record_projection ] || [ "$sample" = record_reprojection ]; then
         error="cyclic global initializer"
         if [ "$sample" = spread_length ]; then error="Naviary runtime error: incorrect number of spread arguments"; fi
-        if [ "$sample" = record_projection ]; then error="Naviary runtime error: invalid type cast"; fi
+        if [ "$sample" = record_projection ] || [ "$sample" = record_reprojection ]; then error="Naviary runtime error: invalid type cast"; fi
         "${NAVIARY_PYTHON:-python3}" "$base/check_diagnostics.py" --failure "$error" "$work/reference" "$work/$sample"
         continue
     fi

@@ -225,7 +225,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     print("GAP ", name, f"rejected before execution: {result.stderr.strip()}", file=log)
                     continue
                 if command == "run" and result.returncode == 0:
-                    app = Path(tmp) / ("sample.exe" if os.name == "nt" else "sample")
+                    # A timed-out compiler driver can leave its linker finishing the previous probe.
+                    app = Path(tmp) / (name + (".exe" if os.name == "nt" else ""))
                     link = ["-Wl,-Bstatic,-lwinpthread,-Bdynamic"] if os.name == "nt" else []
                     native = subprocess.run([os.environ.get("CLANG") or os.environ.get("CC") or "clang",
                                              "-std=c11", "-O2", "-Wall", "-Werror", "-I"+str(runtime),

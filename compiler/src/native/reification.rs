@@ -200,8 +200,8 @@ impl Symbols<'_> {
             for (j, n) in fields.iter().enumerate() {
                 writeln!(
                     code,
-                    "case {}:if(item) *item=na_index(owner,na_string(\"{n}\",{})); return na_type_argument(source,{j});",
-                    names[n],n.len()
+                    "case {}:if(item) *item=na_builtin(\"record:{n}\",&owner,1); return na_type_argument(source,{j});",
+                    names[n]
                 )
                 .unwrap();
             }

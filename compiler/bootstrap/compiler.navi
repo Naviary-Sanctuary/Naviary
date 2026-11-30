@@ -221,6 +221,18 @@ func readType(initial: string, supplied: string[]) -> string {
         }
         return t
     }
+    if initial=="$projection" {
+        const dest=supplied[0]
+        const source=supplied[1]
+        if dest==source || source=="nil" || source=="$never" || !dest.contains("\{") && !dest.contains("$p") {return ""}
+        let inner=dest
+        while inner.at(inner.length()-1)=="?" {inner=typePart(inner+"]","")}
+        if find(records,records.length(),inner).length()==0 && find(tuples,tuples.length(),inner).length()==0 && inner.split("<")[0]!="Result" {return ""}
+        if compatible(dest,source,"$accept")=="$discard" {return ""}
+        // A mutable field behind even a statically compatible record view can change.
+        parameterTests[0]=true
+        return "na_parameter_cast("+supplied[2]+","+readType("$token",[source])+","+readType("$token",[dest])+",false);"
+    }
     if initial=="$token" {
         const ty=supplied[0]
         if runtimeTypeArguments.contains(ty) {return runtimeTypeArguments[ty] ?? ""}
@@ -1898,7 +1910,6 @@ func call(name: string, spelling: string, receiver: string, slot: string, mut ex
             if variadic {itemType=typePart(target[count*2+2],"")}
             if spreadCount>0 || variadic {packed=temporary("na_array(NULL,0)","[]")[1]}
             const widths:string[]=[]
-            const projections:Map<int,string>=Map()
             if spreadCount>0 {
                 let j=0
                 while j<count {widths.append("");j+=1}
@@ -1949,8 +1960,19 @@ func call(name: string, spelling: string, receiver: string, slot: string, mut ex
                     if slot=="$invoke" && !variadic && spreadCount==0 && ty.contains("$L") {mode="$tuple"}
                     compatible(ty,actual,mode)
                     if spreadCount>0 && ty!=actual {
-                        if ty.contains("\{") && compatible(ty,actual,"$certain")=="$discard" {
-                            parameterTests[0]=true;projections[j]=readType("$token",[ty])
+                        if (spread || hint!=ty) && (ty.contains("\{") || ty.contains("$p")) {
+                            let item=value[1]
+                            if spread {item="na_index("+value[1]+",na_int(j))"}
+                            const cast=readType("$projection",[ty,actual,item])
+                            if cast!="" {
+                                let position="na_length("+packed+").as.i"
+                                if spread {position="j+"+position}
+                                let op="=="
+                                if variadic && j==fixed {op=">="}
+                                const check="if("+position+op+toString(j)+")"+cast
+                                if spread {writeInstruction("for(int64_t j=0,n=na_length("+value[1]+").as.i;j<n;++j)\{if(!(j%64))na_safepoint();"+check+"\}")}
+                                else {writeInstruction(check)}
+                            }
                         }
                         if ty.at(ty.length()-1)=="?" {ty=typePart(ty+"]","")}
                         let from=actual
@@ -1977,20 +1999,12 @@ func call(name: string, spelling: string, receiver: string, slot: string, mut ex
                 while i<fixed {
                     let item="na_index("+packed+",na_int("+toString(i)+"))"
                     if widths[i]!="" {item="na_number_cast("+item+","+widths[i]+")"}
-                    if projections.contains(i) {
-                        const term=projections[i] ?? ""
-                        item="na_parameter_cast("+item+","+term+","+term+",false)"
-                    }
                     order[i]=args.length()
                     args.append(temporary(item,target[i*2+4])[1])
                     i+=1
                 }
                 if variadic && widths[fixed]!="" {
                     writeInstruction("for(int64_t j=0,end=na_length("+tail+").as.i;j<end;++j)\{if(!(j%64)) na_safepoint();NaValue i=na_int(j);na_set_index("+tail+",i,na_number_cast(na_index("+tail+",i),"+widths[fixed]+"));\}")
-                }
-                if variadic && projections.contains(fixed) {
-                    const term=projections[fixed] ?? ""
-                    writeInstruction("for(int64_t j=0,end=na_length("+tail+").as.i;j<end;++j)\{if(!(j%64))na_safepoint();na_parameter_cast(na_index("+tail+",na_int(j)),"+term+","+term+",false);\}")
                 }
                 packed=tail
             }
@@ -2498,7 +2512,7 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
         row=find(records,records.length(),target)
         if row.length()==0 && !classIndices.contains(targetView[0]) {panic("record pattern requires a class or record")}
         test=subject+".tag==NA_REF"
-        if p.name!="" && (targetView.length()>1 || row.length()>0 && compatible(target,base,"$certain")=="$discard") {
+        if p.name!="" && (targetView.length()>1 || row.length()>0) {
             parameterTests[0]=true
             test="na_parameter_cast("+subject+","+readType("$token",[ty])+","+readType("$token",[target])+",true).as.i"
         } else if p.name!="" && classIndices.contains(target) {
@@ -2546,7 +2560,7 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
                 while j<row.length() && row[j]!=name {j+=2}
                 if j==row.length() {panic("unknown pattern field "+name)}
                 domain=row[j+1]
-                field="na_index("+subject+",na_string(\""+name+"\",sizeof(\""+name+"\")-1))"
+                field="na_builtin(\"record:"+name+"\",(NaValue[])\{"+subject+"\},1)"
                 if classes.length()>0 && p.parts[i].kind!="any" {
                     const identity="pattern_class"+toString(nextSlot[0])
                     writeInstruction("const NaType *"+identity+"=na_class_of("+subject+");")
@@ -3208,7 +3222,8 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         const boolean = ty == "bool"
         const result = temporary("na_nil()", "$never")
         const taken = temporary("na_bool(false)","bool")[1]
-        let projection=false
+        const armLines:int[]=[]
+        const armValues:string[][]=[]
         const patterns:MatchPattern[][]=[]
         need("\{")
         const entered = reachable[0]
@@ -3285,7 +3300,9 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
                 result[5] = compatible(previous,next,mode)
             }
             const commonType=compatible(result[0],arm[0],mode)
-            if hint=="" && !discard && commonType.contains("\{") && (compatible(commonType,result[0],"$certain")=="$discard" || compatible(commonType,arm[0],"$certain")=="$discard") {projection=true}
+            if hint=="" && !discard {
+                armLines.append(lines[0]);armValues.append(arm)
+            }
             result[0]=commonType
             writeInstruction(result[1]+"="+arm[1]+";\}\}")
             if guarded {writeInstruction("\}")}
@@ -3313,10 +3330,13 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
             if classIndices.contains(ty) {panic("non-exhaustive match on "+classes[classIndices[ty] ?? -1][1])}
             panic("non-exhaustive match on "+ty)
         }
-        if projection {
-            parameterTests[0]=true
-            const term=readType("$token",[result[0]])
-            writeInstruction(result[1]+"=na_parameter_cast("+result[1]+","+term+","+term+",false);")
+        for i in 0..armLines.length() {
+            const arm=armValues[i]
+            const cast=readType("$projection",[result[0],arm[0],arm[1]])
+            if cast!="" {
+                const line=armLines[i]
+                code[line]=cast+code[line]
+            }
         }
         if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {result[1] = temporary(result[1],result[0])[1]}
         return result
@@ -3390,7 +3410,8 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         let expected = ""
         if hint.length() > 2 && hint.at(hint.length()-1) == "]" {expected = typePart(hint,"")}
         let itemType = expected
-        let projection=false
+        const itemLines:int[]=[]
+        const itemTypes:string[][]=[]
         const value = temporary("na_array(NULL,0)", "[]")
         if !take("]") {
             let done = false
@@ -3408,19 +3429,12 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
                 } else if expected == "" && v[5] != "" {item = v[5]}
                 if itemType == "" {itemType = item}
                 else if expected == "" {
-                    const commonType=compatible(itemType,item,"array")
-                    if commonType.contains("\{") && (compatible(commonType,itemType,"$certain")=="$discard" || compatible(commonType,item,"$certain")=="$discard") {projection=true}
-                    itemType=commonType
-                }
-                else if spread {
-                    compatible(expected,item,"payload")
-                    if expected.contains("\{") && compatible(expected,item,"$certain")=="$discard" {
-                        parameterTests[0]=true
-                        const from=readType("$token",[item]);const to=readType("$token",[expected])
-                        writeInstruction("for(int64_t j=0,end=na_length("+v[1]+").as.i;j<end;++j)\{if(!(j%64))na_safepoint();na_parameter_cast(na_index("+v[1]+",na_int(j)),"+from+","+to+",false);\}")
-                    }
-                }
+                    itemType=compatible(itemType,item,"array")
+                } else if spread {compatible(expected,item,"payload")}
                 else {compatible(expected,item,"")}
+                if expected=="" || spread {
+                    itemLines.append(lines[0]);itemTypes.append([item,v[1],append])
+                }
                 writeInstruction(append+"("+value[1]+","+v[1]+");")
                 done = take("]")
                 if !done {need(",");done=take("]")}
@@ -3430,10 +3444,17 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
             if tryingOverload[0] {mismatch[0]=true}
             else {panic("array requires a concrete element type")}
         }
-        if projection {
-            parameterTests[0]=true
-            const term=readType("$token",[itemType])
-            writeInstruction("for(int64_t j=0,end=na_length("+value[1]+").as.i;j<end;++j)\{if(!(j%64))na_safepoint();na_parameter_cast(na_index("+value[1]+",na_int(j)),"+term+","+term+",false);\}")
+        for i in 0..itemLines.length() {
+            const item=itemTypes[i]
+            let slot=item[1]
+            const spread=item[2]=="na_extend"
+            if spread {slot="na_index("+item[1]+",na_int(j))"}
+            let cast=readType("$projection",[itemType,item[0],slot])
+            if cast!="" {
+                if spread {cast="for(int64_t j=0,n=na_length("+item[1]+").as.i;j<n;++j)\{if(!(j%64))na_safepoint();"+cast+"\}"}
+                const line=itemLines[i]
+                code[line]=cast+code[line]
+            }
         }
         value[0] = itemType + "[]"
         return value
@@ -4009,7 +4030,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 if i == layout.length() {panic("unknown record field "+method)}
                 const slot = left[1]
                 const identity = "record_class"+toString(nextSlot[0])
-                let read = "na_index("+slot+",na_string(\""+method+"\",sizeof(\""+method+"\")-1))"
+                let read = "na_builtin(\"record:"+method+"\",&"+slot+",1)"
                 if classes.length() > 0 {
                     writeInstruction("const NaType *"+identity+"=na_class_of("+slot+");")
                     read = identity+"?na_nil():"+read
@@ -4425,10 +4446,18 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                     }
                 }
                 const result = temporary(left[1],inner)
+                const testLine=lines[0]
                 writeInstruction("if("+result[1]+".tag==NA_NIL)\{")
                 const right = expression(precedence(op),false,inner,false)
                 if inner == "" {result[0] = right[0]}
                 else {result[0] = compatible(inner,right[0],"coalesce")}
+                if result[0].contains("\{") || result[0].contains("$p") {
+                    if left[0]!="nil" {code[testLine]=readType("$projection",[result[0]+"?",inner+"?",result[1]])+code[testLine]}
+                    if result[0]!=inner {
+                        const cast=readType("$projection",[result[0],right[0],right[1]])
+                        if cast!="" {writeInstruction(cast)}
+                    }
+                }
                 writeInstruction(result[1]+"="+right[1]+";\}")
                 left = result
                 if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {left = temporary(result[1],result[0])}
@@ -4588,12 +4617,9 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             }
         }
     }
-    // A narrower static view can hide a present, incompatible optional field.
-    if !operandOnly && (!discard || peek()=="\}") && hint.contains("\{") && destination!=left[0] &&
-        (hint.at(0)=="\{" || hint.at(0)=="(" || hint.split("<")[0]=="Result") &&
-        compatible(destination,left[0],"$accept")!="$discard" && compatible(destination,left[0],"$certain")=="$discard" {
-        parameterTests[0]=true
-        writeInstruction(left[1]+"=na_parameter_cast("+left[1]+","+readType("$token",[left[0]])+","+readType("$token",[destination])+",false);")
+    if !operandOnly && (!discard || peek()=="\}") && destination!=left[0] && (hint.contains("\{") || hint.contains("$p")) {
+        const cast=readType("$projection",[destination,left[0],left[1]])
+        if cast!="" {writeInstruction(cast)}
     }
     return left
 }
@@ -4669,6 +4695,7 @@ func conditional(resultType: string, value: string[]) -> bool {
         bind(condition[3],condition[4],payload[1],"const",outer)
     }
     const thenExits = block(resultType,false,value,0)
+    const thenEnd=lines[0]
     active[0] = outer
     writeInstruction("\}")
     let first = value[0]
@@ -4708,10 +4735,10 @@ func conditional(resultType: string, value: string[]) -> bool {
                 value[5] = compatible(firstInferred,second,mode)
             }
             const commonType=compatible(first,value[0],mode)
-            if value[4]=="" && value[3]!="$discard" && commonType.contains("\{") && (compatible(commonType,first,"$certain")=="$discard" || compatible(commonType,value[0],"$certain")=="$discard") {
-                parameterTests[0]=true
-                const term=readType("$token",[commonType])
-                writeInstruction(value[1]+"=na_parameter_cast("+value[1]+","+term+","+term+",false);")
+            if value[4]=="" && value[3]!="$discard" && (commonType.contains("\{") || commonType.contains("$p")) {
+                code[thenEnd]=readType("$projection",[commonType,first,value[1]])+code[thenEnd]
+                const elseEnd=lines[0]-1
+                code[elseEnd]=readType("$projection",[commonType,value[0],value[1]])+code[elseEnd]
             }
             value[0]=commonType
         }
@@ -6433,7 +6460,7 @@ func emit() {
                 for shape in recordKinds {print("case "+shape[0]+":")}
                 for shape in tupleKinds {print("case "+shape[0]+":")}
                 print("case "+result+":")
-                print("\{const NaType *owner=na_class_of(value);NaValue field=na_nil();if(!owner)field=na_index(value,na_string(\""+name+"\",sizeof(\""+name+"\")-1));")
+                print("\{const NaType *owner=na_class_of(value);NaValue field=na_nil();if(!owner)field=na_builtin(\"record:"+name+"\",&value,1);")
                 for c in classes {
                     const field=fields[c[0]+"."+name] ?? emptyRow
                     if c[5]!="interface" && field.length()>0 && field[4]=="public" {print("else if(owner==&type_"+c[0]+")field=na_field(value,"+field[2]+");")}

@@ -22,7 +22,7 @@ pushd "%sources%" || exit /b 1
 for %%S in (1 2 3) do (
     call :stage %%S || goto done
 )
-for %%S in (foreign unicode generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records record_projection) do (
+for %%S in (foreign unicode generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance callbacks startup script arguments spread_length globals global_cycle defer flock width classes strings optionals floats results collections tuples records record_projection record_reprojection) do (
     echo Checking %%S with both compilers
     "%compiler%" build %%S.navi -o "%work%\reference.exe" || goto done
     "%work%\stage3.exe" < %%S.navi > "%work%\sample.c" || goto done
@@ -30,9 +30,11 @@ for %%S in (foreign unicode generic_classes generic_functions field_initializers
     setlocal
     set "check_major="
     for %%R in (foreign unicode generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance classes optionals globals defer floats results collections callbacks records tuples) do if "%%S"=="%%R" set "check_major=1"
+    set "record_cast="
+    for %%R in (record_projection record_reprojection) do if "%%S"=="%%R" set "record_cast=1"
     if "%%S"=="spread_length" (
         "%NAVIARY_PYTHON%" "%sources%check_diagnostics.py" --failure "Naviary runtime error: incorrect number of spread arguments" "%work%\reference.exe" "%work%\sample.exe" || goto done
-    ) else if "%%S"=="record_projection" (
+    ) else if defined record_cast (
         "%NAVIARY_PYTHON%" "%sources%check_diagnostics.py" --failure "Naviary runtime error: invalid type cast" "%work%\reference.exe" "%work%\sample.exe" || goto done
     ) else if "%%S"=="global_cycle" (
         "%NAVIARY_PYTHON%" "%sources%check_diagnostics.py" --failure "cyclic global initializer" "%work%\reference.exe" "%work%\sample.exe" || goto done
