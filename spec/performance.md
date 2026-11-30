@@ -12,6 +12,12 @@
 
 [환경별 Go 비교와 대기 태스크 마킹 시간](measurements/README.md)
 
+## 77c14b49 네이티브 GC 검증
+
+소스 `77c14b49`에서 여섯 러너 중 6곳이 언어 명세와 로드맵 시험을 세 번 완료했습니다. 그래프 수정 중 수집 기준은 1/6곳, 단독 수집은 5/6곳, 300초 서비스 세 번은 2/6곳이 충족했습니다. 세 기준을 모두 통과한 러너는 1/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46378646497)
+
+[환경별 Go 비교와 대기 태스크 마킹 시간](measurements/README.md)
+
 ## 네이티브 러너 여섯 곳의 검증 결과
 
 커밋 `0277497d5d35`에서 그래프 수정은 0/6곳, 단독 수집은 6/6곳, 300초 서비스는 1/6곳이 기준을 충족했습니다. 세 기준을 함께 충족한 러너는 0곳이며 GitHub Actions 최종 상태는 `failure`입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46360839843)

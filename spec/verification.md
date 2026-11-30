@@ -17,6 +17,8 @@ The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and 
 
 ## Current verification results
 
+At `77c14b49`, 6/6 native runners passed three language and roadmap rounds. The graph, isolated collection, and 300-second service gates passed on 1/6, 5/6, and 2/6 hosts. Both compilers exercised the updated Map key rules. The class runtime checks include pointer fields at ordinals 575 and 1152, retained across minor and concurrent major collections. [Per-host results](measurements/README.md) · [Compiler and ABI evidence](measurements/bootstrap-77c14b49.zip)
+
 At `e36dd930`, 6/6 native runners passed three language and roadmap rounds. The graph, isolated collection, and 300-second service gates passed on 0/6, 6/6, and 2/6 hosts. All six native runners exercised both a queue of 32,768 unstarted tasks and one with eight suspended waiters. The tests verified the captured values, task count, collection of the unreachable object, and the final empty heap. [Per-host results](measurements/README.md) · [Compiler and ABI evidence](measurements/bootstrap-e36dd930.zip)
 
 At `0277497d`, 6/6 native runners completed three rounds of the language and roadmap checks. Local macOS and Linux ARM64 each passed three full rounds, including 65 Rust tests, 138 public programs with each compiler, 515 rejected programs, 47 module and package cases, shared library hosts, asynchronous tasks and managed-root lifetimes. Three self-hosted stages generated identical C and executable bytes on local macOS. Additional Linux ARMv7 and Windows i686 programs exercised structural conversions and GC observations. [Machine records](measurements/bootstrap-0277497d.zip) · [Hosted runs](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46360839843)
