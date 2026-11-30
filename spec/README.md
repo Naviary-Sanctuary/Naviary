@@ -85,6 +85,8 @@ let numbers = [1, 2, 3, 4, 5]
 let matrix = [[1, 2], [3, 4]]
 ```
 
+Array and list indexing uses the target's `int` type. An index expression of a narrower signed integer type widens to `int` on reads and writes.
+
 ### Map (HashMap)
 
 ```
@@ -692,6 +694,8 @@ loop {
 ```
 
 #### Pattern Matching
+
+A floating-point subject can match integer literals and integer ranges. Bounds use the same mixed integer and floating-point comparisons as the comparison operators, including for integers beyond the exact precision of the floating-point type. A NaN subject proceeds to the next arm when tested against an integer literal or range.
 
 ```naviary
 // Each match has one statically typed subject.

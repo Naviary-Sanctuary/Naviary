@@ -2213,9 +2213,10 @@ impl<'a> Checker<'a> {
             }
             Index(recv, key) => {
                 let t = self.expression(recv, scope, None)?;
-                let k = self.expression(key, scope, None)?;
+                let int = Type::named("int");
+                let k = self.expression(key, scope, self.element(&t).map(|_| &int))?;
                 if let Some(item) = self.element(&t) {
-                    self.expect(&Type::named("int"), &k, scope)?;
+                    self.expect(&int, &k, scope)?;
                     Ok(item.clone())
                 } else if let Type::Named(n, ts) = &t {
                     if n == "Map" && !self.declarations.contains_key("Map") {
@@ -3596,6 +3597,21 @@ impl<'a> Checker<'a> {
 
     fn pattern(&mut self, pat: &Pattern, ty: &Type, scope: &mut Scope) -> Checked<()> {
         self.patterns.insert(pat as *const _ as usize, ty.clone());
+        let mut base = ty;
+        while let Type::Optional(inner) = base {
+            base = inner;
+        }
+        // A floating subject compares against the original integer, including beyond 2^53.
+        let integer = Numeric::Signed(64).ty();
+        let ty = match pat {
+            Pattern::Literal(x) | Pattern::OpenRange(x) | Pattern::Range(x, ..)
+                if matches!(base.numeric(), Some(Numeric::Float(_)))
+                    && Self::pattern_int(x).is_some() =>
+            {
+                &integer
+            }
+            _ => ty,
+        };
         match pat {
             Pattern::Alias(p, n) => {
                 if matches!(n.as_str(), "this" | "super") {

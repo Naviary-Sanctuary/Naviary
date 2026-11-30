@@ -2,16 +2,33 @@
 #include "naviary.c"
 #include <assert.h>
 
-static size_t pending_runs;
+static size_t pending_runs, waiters, waiter_checksum;
+static NaValue waited;
 
 static NaValue pending_task(NaValue self, const NaValue *args) {
     (void)args;
-    pending_runs++;
+    size_t id = ++pending_runs;
+    if (id <= waiters) {
+        NaValue local = na_object(NULL, 0, 1);
+        na_set_field(local, 0, na_int((int64_t)id));
+        NaLocalFrame private_frame;
+        NaFrame public_frame;
+        NaFrame *frame = id % 2 ? &public_frame : &private_frame.frame;
+        if (id % 2) na_enter(frame, &local, 1, NULL);
+        else na_enter_local(&private_frame, &local, 1, NULL);
+        NaValue result = na_await(waited);
+        assert(result.tag == NA_INT && result.as.i == 17);
+        NaValue field = na_field(local, 0);
+        assert(field.tag == NA_INT && field.as.i == (int64_t)id);
+        waiter_checksum += (size_t)field.as.i;
+        na_leave(frame);
+    }
     return na_field(self, 0);
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && !strcmp(argv[1], "pending-tasks")) {
+    if (argc == 2 && (!strcmp(argv[1], "pending-tasks") || !strcmp(argv[1], "mixed-tasks"))) {
+        waiters = !strcmp(argv[1], "mixed-tasks") ? 8 : 0;
         const size_t count = 32768;
         static const NaMethod entry = pending_task;
         na_init();
@@ -20,11 +37,27 @@ int main(int argc, char **argv) {
         NaFrame frame;
         na_enter(&frame, &root, 1, NULL);
         root = na_closure(&entry, &value, 1);
-        for (size_t i = 0; i < count; i++) last = na_spawn(root);
-        root = na_nil(); // The scheduler now owns every handle and the shared thunk.
+        for (size_t i = 0; i < count; i++) {
+            if (waiters && i == waiters) enqueue_task(&tasks.main);
+            last = na_spawn(root);
+        }
+        root = na_nil(); // The scheduler owns every handle and the shared thunk.
+        if (waiters) {
+            waited = last;
+            transfer_task(false); // Resume main after the first eight tasks suspend on last.
+            size_t frames = 0, locals = 0;
+            for (TaskFiber *w = last.as.p->task->waiters; w; w = w->next_waiter) {
+                assert(w->stack && w->frames && w->frames->count == 1);
+                assert(w->frames->slots[0].tag == NA_REF);
+                frames++;
+                if (w->locals) locals++;
+            }
+            assert(tasks.count == count && pending_runs == waiters);
+            assert(frames == waiters && locals == waiters / 2);
+        }
         (void)na_object(NULL, 0, 0); // Keep one unreachable object for the final root scan.
         NaStats before = na_stats();
-        assert(before.objects == count + 2 && before.major_cycles == 0 && before.minor_cycles == 0);
+        assert(before.objects == count + waiters + 2 && before.major_cycles == 0 && before.minor_cycles == 0);
 
         uint64_t wall = clock_ns(CLOCK_MONOTONIC), cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
         na_request_major();
@@ -32,7 +65,7 @@ int main(int argc, char **argv) {
         uint64_t request_wall = clock_ns(CLOCK_MONOTONIC) - wall;
         pthread_mutex_lock(&gc.lock);
         while (gc.phase == MARK && !gc.handshake) pthread_cond_wait(&gc.changed, &gc.lock);
-        assert(gc.phase == MARK && gc.handshake && gc.unmarked_at_start == 1 && !pending_runs);
+        assert(gc.phase == MARK && gc.handshake && gc.unmarked_at_start == 1 && pending_runs == waiters);
         pthread_mutex_unlock(&gc.lock);
 
         wall = clock_ns(CLOCK_MONOTONIC);
@@ -45,11 +78,16 @@ int main(int argc, char **argv) {
         while (gc.phase != IDLE) pthread_cond_wait(&gc.changed, &gc.lock);
         pthread_mutex_unlock(&gc.lock);
         NaStats after = na_stats();
-        assert(after.major_cycles == 1 && after.minor_cycles == 0 && after.objects == count + 1);
-        assert(after.collected == before.collected + 1 && !pending_runs);
+        assert(after.major_cycles == 1 && after.minor_cycles == 0 && after.objects == count + waiters + 1);
+        assert(after.collected == before.collected + 1 && pending_runs == waiters);
         root = last;
         NaValue result = na_await(root);
         assert(result.tag == NA_INT && result.as.i == 17 && pending_runs == count);
+        if (waiters) {
+            enqueue_task(&tasks.main); // Main was woken first. Let the eight resumed waiters finish.
+            transfer_task(false);
+            assert(!tasks.count && waiter_checksum == waiters * (waiters + 1) / 2);
+        }
         na_leave(&frame);
         na_collect(true);
         NaStats final = na_stats();
@@ -59,6 +97,7 @@ int main(int argc, char **argv) {
                " first_major=%zu reclaimed=%zu ran=%zu final_objects=%zu final_bytes=%zu\n",
                count, request_wall, request_cpu, finish_wall, finish_cpu, after.major_cycles,
                after.collected - before.collected, pending_runs, final.objects, final.bytes);
+        if (waiters) printf("suspended_waiters=%zu waiter_checksum=%zu\n", waiters, waiter_checksum);
         na_shutdown();
         return 0;
     }

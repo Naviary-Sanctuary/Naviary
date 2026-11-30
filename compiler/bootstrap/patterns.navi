@@ -53,6 +53,17 @@ func main() {
         if label!=bird.name+"/0" || view.name!="new" || guards!=1 {panic("incorrect optional pattern projection")}
         print(label)
     }
+    let subjects:f64?[]=[nil,-9223372036854775808.0,-9007199254740992.0,-2.0,2.0,2.5,3.0,
+        9007199254740992.0,9007199254740994.0,9223372036854775808.0,0.0/0.0]
+    let expected=[0,1,0,2,3,3,0,0,4,5,0]
+    for value,index in subjects.enumerate() {
+        let selected=match value {
+            -9223372036854775808..=-9223372036854775808=>1,
+            -9007199254740993=>6, -2=>2, 2..3=>3,
+            9007199254740993..=9007199254740994=>4, 9223372036854775807.. =>5, _=>0
+        }
+        if selected!=expected[index] {panic("incorrect floating-point range pattern")}
+    }
     let v:int?=3
     if v==nil {return}
     print(match v {nil=>0,n=>n??7})

@@ -2387,6 +2387,7 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
     let base=ty
     if ty.at(ty.length()-1)=="?" {base=typePart(ty+"]","")}
     if kind=="literal" || kind==".." || kind=="..=" {
+        while base.at(base.length()-1)=="?" {base=typePart(base+"]","")}
         const after=cursor[0]
         const slots:string[]=[]
         const values:i64[]=[]
@@ -2407,7 +2408,8 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
             if at==p.from {p.name=token}
             let context=base
             if kind!="literal" && token.at(0)!="\"" {context="i64"}
-            const value=expression(17,false,context,false)
+            // Keep an integer literal in its original representation for mixed numeric comparisons.
+            const value=expression(17,false,context,kind=="literal" && (base=="float" || base=="f32"))
             // In a pattern, an operand ends before the alias, range or alternative.
             const end=literal+1+parens
             if cursor[0]!=end {panic("expected a literal pattern")}
@@ -2472,12 +2474,15 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
         p.kind="integer"
         p.low=values[0]
         p.high=9223372036854775807
+        const float=base=="float" || base=="f32"
         let test=subject+".tag==NA_INT&&"+subject+".as.i>="+slots[0]+".as.i"
+        if float {test=subject+".tag==NA_FLOAT&&na_binary(\">=\","+subject+","+slots[0]+").as.i"}
         if slots.length()>1 {
             if values.length()!=2 || values[0]>values[1] || cmp=="<" && values[0]==values[1] {panic("empty pattern range")}
             p.high=values[1]
             if cmp=="<" {p.high-=1}
-            test+="&&"+subject+".as.i"+cmp+slots[1]+".as.i"
+            if float {test+="&&na_binary(\""+cmp+"\","+subject+","+slots[1]+").as.i"}
+            else {test+="&&"+subject+".as.i"+cmp+slots[1]+".as.i"}
         }
         return "("+test+")"
     }
@@ -3994,16 +3999,16 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             writeInstruction("\}")
             left = temporary("na_payload("+left[1]+")",typePart(operand,"Ok"))
         } else if take("[") {
-            const index = expression(1, false, "", false)
-            need("]")
             const ty = left[0]
             const container = left[1]
             const map = ty.length() > 4 && ty.at(0) == "M" && ty.at(ty.length()-1) == ">" && ty.split("<")[0] == "Map"
+            const index = expression(1, false, if map {""} else {"int"}, false)
+            need("]")
             let item = ""
             if map {
                 compatible(typePart(ty,"key"),index[0],"payload")
                 item = typePart(ty,"value")+"?"
-            } else {compatible("int",index[0],"payload");item = typePart(ty,"")}
+            } else {compatible("int",index[0],"");item = typePart(ty,"")}
             let read = "na_index"
             if ty.at(ty.length()-1)=="]" || ty.split("<")[0]=="List" {read="na_typed_array_at"}
             left = temporary(read+"("+container+","+index[1]+")",item)

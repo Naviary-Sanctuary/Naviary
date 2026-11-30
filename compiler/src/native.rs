@@ -2026,15 +2026,35 @@ impl<'a> Frame<'a> {
                 self.code.push_str("}\n");
                 format!("array_match{label}")
             }
-            Pattern::OpenRange(l) => {
-                let a = self.expr(l);
-                if matches!(l.kind, ExprKind::String(_)) {
-                    format!(
-                        "{subject}.tag!=NA_NIL && na_length({subject}).as.i==1 && na_binary(\">=\",{subject},{a}).as.i"
-                    )
-                } else {
-                    format!("{subject}.tag==NA_INT && {subject}.as.i>={a}.as.i")
+            Pattern::OpenRange(l) | Pattern::Range(l, ..) => {
+                let mut domain = &self.syms.ir.patterns[&(p as *const _ as usize)];
+                while let Type::Optional(inner) = domain {
+                    domain = inner;
                 }
+                let string = matches!(l.kind, ExprKind::String(_));
+                let float = matches!(domain.numeric(), Some(Numeric::Float(_)));
+                let mut test = if string {
+                    format!("{subject}.tag!=NA_NIL && na_length({subject}).as.i==1")
+                } else if float {
+                    format!("{subject}.tag==NA_FLOAT")
+                } else {
+                    format!("{subject}.tag==NA_INT")
+                };
+                let upper = match p {
+                    Pattern::Range(_, r, inclusive) => {
+                        Some((if *inclusive { "<=" } else { "<" }, r))
+                    }
+                    _ => None,
+                };
+                for (op, bound) in std::iter::once((">=", l)).chain(upper) {
+                    let value = self.expr(bound);
+                    if string || float {
+                        write!(test, " && na_binary(\"{op}\",{subject},{value}).as.i").unwrap();
+                    } else {
+                        write!(test, " && {subject}.as.i{op}{value}.as.i").unwrap();
+                    }
+                }
+                test
             }
             Pattern::Any => "1".into(),
             Pattern::Bind(n) => {
@@ -2045,20 +2065,6 @@ impl<'a> Frame<'a> {
             Pattern::Literal(e) => {
                 let v = self.expr(e);
                 format!("na_equal({subject},{v})")
-            }
-            Pattern::Range(l, r, inclusive) => {
-                let a = self.expr(l);
-                let b = self.expr(r);
-                if matches!(l.kind, ExprKind::String(_)) {
-                    return format!(
-                        "{subject}.tag!=NA_NIL && na_length({subject}).as.i==1 && na_binary(\">=\",{subject},{a}).as.i && na_binary(\"{}\",{subject},{b}).as.i",
-                        if *inclusive { "<=" } else { "<" }
-                    );
-                }
-                format!(
-                    "{subject}.tag==NA_INT && {subject}.as.i>={a}.as.i && {subject}.as.i{}{b}.as.i",
-                    if *inclusive { "<=" } else { "<" }
-                )
             }
             Pattern::Variant(tag, inner) => {
                 let ok = tag == "Ok";

@@ -40,6 +40,11 @@ func main() {
     print(bandMatrix[1][0])
     print(optionalBands[0]==nil)
 
+    let index:i8=1
+    let lookup=[4,7]
+    lookup[index]+=2
+    if lookup[index]!=9 || lookup.get(index)!=9 || "A🦜".at(index)!="🦜" {panic("incorrect widened index")}
+
     let n: i32 = 1
     n = -2147483648
     let values: i32[][] = [[2]]

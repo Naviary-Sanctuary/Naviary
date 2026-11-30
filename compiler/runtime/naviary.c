@@ -96,7 +96,8 @@ static struct {
 #ifdef NAVIARY_ASAN_FIBERS
     TaskFiber *switched_from;
 #endif
-    size_t count, capacity, started;
+    size_t count, capacity;
+    TaskFiber *frame_roots;
     uintptr_t *handles;
 } tasks;
 static void transfer_task(bool finished);
@@ -701,8 +702,8 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
 
 static void mark_roots(bool minor, bool snapshot) {
     if (!minor && !gc.unmarked_at_start) return;
-    bool pending = tasks.count > 256 && !tasks.started;
-    size_t slots = snapshot && pending ? storage_size(tasks.count, 1, gc.root_slots) : gc.root_slots;
+    bool many_tasks = tasks.count > 256;
+    size_t slots = snapshot && many_tasks ? storage_size(tasks.count, 1, gc.root_slots) : gc.root_slots;
     if (snapshot && slots > gc.snapshot_capacity) {
         size_t capacity = storage_size(slots, 1, slots / 2);
         uintptr_t *buffer = realloc(gc.snapshot, storage_size(capacity, sizeof *buffer, 0));
@@ -715,16 +716,11 @@ static void mark_roots(bool minor, bool snapshot) {
     mark_frames(gc.frames, gc.locals, minor, snapshot, offset);
     if (!tasks.active) return;
     if (tasks.active != &tasks.main) mark_frames(tasks.main.frames, tasks.main.locals, minor, snapshot, offset);
-    if (!minor && gc.snapshot_task_count) {
-        // Handles present at the initial snapshot are queued there. Later handles are born in this mark.
-        // A task that starts or suspends after the snapshot can still supply additional frame roots.
-        if (tasks.started) {
-            for (TaskFiber *fiber = tasks.all; fiber; fiber = fiber->next)
-                if (fiber != tasks.active && fiber->frames) mark_frames(fiber->frames, fiber->locals, false, false, offset);
-        }
-        return;
-    }
-    if (!minor && pending) {
+    if (!minor && (gc.snapshot_task_count || many_tasks)) {
+        for (TaskFiber *fiber = tasks.frame_roots; fiber; fiber = fiber->next)
+            if (fiber != tasks.active && fiber->frames) mark_frames(fiber->frames, fiber->locals, false, snapshot, offset);
+        // Earlier handles are owned by the snapshot. Later ones were born in this mark.
+        if (gc.snapshot_task_count) return;
         if (snapshot) {
             memcpy(gc.snapshot + *offset, tasks.handles, tasks.count * sizeof *tasks.handles);
             *offset += tasks.count;
@@ -988,7 +984,7 @@ static bool begin_collection(bool major, uint64_t deadline) {
     // For small heaps, shading all reachable objects directly can finish before a large copy.
     gc.traced_snapshot_count = gc.snapshot_task_count = 0;
     gc.snapshot_gap_begin = gc.snapshot_gap_end = 0;
-    bool many_roots = gc.root_slots > 256 || (tasks.count > 256 && !tasks.started);
+    bool many_roots = gc.root_slots > 256 || tasks.count > 256;
     if (gc.mutator_stopped && many_roots) gc.frozen_roots_pending = true;
     else mark_roots(false, many_roots && gc.unmarked_at_start > 64);
     gc.traced_snapshot_count = gc.snapshot_count - gc.snapshot_task_count;
@@ -1300,7 +1296,7 @@ void na_collect(bool major) {
     gc.mutator_stopped = true;
     bool rescan_roots = gc.phase == MARK;
     // An earlier asynchronous cycle still needs the roots as they stand at this call.
-    if (rescan_roots && (gc.root_slots > 256 || (tasks.count > 256 && !tasks.started))) {
+    if (rescan_roots && (gc.root_slots > 256 || tasks.count > 256)) {
         gc.frozen_roots_pending = true;
         gc.handshake = false;
         pthread_cond_signal(&gc.changed);
@@ -2343,7 +2339,7 @@ static void task_entry(void) {
         self->waiters=next->next_waiter;
         enqueue_task(next);
     }
-    tasks.started--;
+    if (tasks.frame_roots == self) tasks.frame_roots = self->next;
     tasks.count--;
     if (tasks.handles && self->handle_index < tasks.count) {
         uintptr_t moved=tasks.handles[tasks.count];
@@ -2382,7 +2378,8 @@ static void transfer_task(bool finished) {
     }
 #endif
     if (to != &tasks.main && !to->stack) {
-        tasks.started++;
+        // New tasks normally start FIFO. A different dispatch order includes the whole list.
+        tasks.frame_roots = to->next == tasks.frame_roots ? to : tasks.all;
 #ifdef _WIN32
         to->stack=CreateFiberEx(0,1024*1024,FIBER_FLAG_FLOAT_SWITCH,task_entry,NULL);
         if (!to->stack) na_fail("cannot allocate task fiber");
