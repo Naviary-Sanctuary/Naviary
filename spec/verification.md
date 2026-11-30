@@ -17,13 +17,17 @@ The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and 
 
 ## Current verification results
 
-At `34fc3094`, ARM64 macOS and Linux each passed three complete rounds. Each round covered 65 Rust tests, all 138 public probes with both compilers, 515 invalid-source diagnostics, 47 package checks, C interoperation, native roadmap examples, GC roots and LLVM verification. The three self-hosted stages generated identical C and native bytes. [Local inputs and results](measurements/bootstrap-34fc3094.zip)
+At `d9027ca3`, ARM64 macOS and Linux each passed three complete rounds. Each round covered 65 Rust tests, all 138 public probes with both compilers, 515 invalid-source diagnostics, 47 package checks, C interoperation, native roadmap examples, GC roots and LLVM verification. The three self-hosted stages generated identical C and native bytes. [Local inputs and results](measurements/bootstrap-d9027ca3.zip)
 
-All three 64-bit language rounds completed on 6/6 native hosts. PE32 on the Windows x86-64 runner recorded 3/3 paired public inventories, 3/3 DLL checks and 6/6 heap processes. [Native run](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46320853872) · [Raw evidence](measurements/native-gc-46320853872.zip)
+All three 64-bit language rounds completed on 5/6 native hosts. The Intel macOS host completed pass 1. The release CLI passed all 138 probes again during pass 2. Its standalone callbacks fixture then recorded a nursery attempt that escalated to a major collection and reached shutdown with zero completed minor and major cycles and zero managed bytes. The fixture required a completed minor cycle. Pass 3 did not run. [Native log](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46329114576/job/141554601853)
 
-Both exact macOS front ends checked 209 language and GC lifetime cases, 136 ordered calls, 350 integer calculations and 68 optional-task cases at three settings. A separate shared-task case used 32 readers. The formatter preserved the generated C for 328 accepted test programs in three passes. The 51 other inputs stayed rejected. The local evidence also covers 32-bit Windows under Wine and 32-bit Linux ARMv7 under QEMU. [Independent checks](measurements/bootstrap-34fc3094.zip)
+PE32 on the Windows x86-64 runner recorded 3/3 paired public inventories, 3/3 DLL checks and 6/6 heap processes. [Native run](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46329114576) · [Raw evidence](measurements/native-gc-46329114576.zip)
 
-At the preceding `7e0574ab` qualification, six hosts passed the 64-bit language checks. The Windows x86-64 host passed the additional PE32 tests. All six hosts passed the isolated collector gate and one satisfied the service gate. [Previous results](https://github.com/Naviary-Sanctuary/Naviary/blob/21ebd266c9735f91367f67913dc922e7fff9fef6/spec/verification.md)
+An independent integer oracle tested 1,380 signed inputs for casts, function calls and mixed binary32 arithmetic. Both compilers ran the checks at three GC settings. The preceding runtime and a cast-only control reproduced the rounding failure. [Rounding checks and partial-fix controls](measurements/bootstrap-d9027ca3.zip)
+
+Both exact macOS front ends checked 209 language and GC lifetime cases, 136 ordered calls, 350 integer calculations and 68 optional-task cases at three settings. A separate shared-task case used 32 readers. The formatter preserved the generated C for 328 accepted test programs in three passes. The 51 other inputs stayed rejected. The local evidence also covers 32-bit Windows under Wine and 32-bit Linux ARMv7 under QEMU. [Independent checks](measurements/bootstrap-d9027ca3.zip)
+
+At the preceding `34fc3094` qualification, six hosts passed the 64-bit language checks. The Windows x86-64 host passed the additional PE32 tests. Five of six hosts passed the isolated collector gate and one satisfied the service gate. [Previous results](https://github.com/Naviary-Sanctuary/Naviary/blob/1b9d8ababda1a4d3915d8f7484007ebca8701dff/spec/verification.md)
 
 ### Earlier 49848070 verification
 

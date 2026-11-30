@@ -80,15 +80,19 @@ compiler/bootstrap/verify.sh compiler/target/release/naviary
 
 ## 자체 컴파일러와 CLI의 현재 범위
 
-`34fc3094`의 macOS·Linux ARM64에서 두 컴파일러가 공개 명세 138개, 오류 소스 515개, 패키지 검사 47개를 세 번씩 통과했습니다. 독립된 64비트 네이티브 러너에서는 6/6곳에서 양쪽 공개 명세를 세 번 통과했습니다. [로컬 증빙](measurements/bootstrap-34fc3094.zip) · [러너별 원자료](measurements/native-gc-46320853872.zip)
+`d9027ca3`의 macOS·Linux ARM64에서 두 컴파일러가 공개 명세 138개, 오류 소스 515개, 패키지 검사 47개를 세 번씩 통과했습니다. 독립된 64비트 네이티브 러너에서는 5/6곳에서 양쪽 공개 명세를 세 번 통과했습니다. Intel macOS는 1회차를 완주했고 2회차에도 CLI 명세 138개를 통과했습니다. 이어진 자체 컴파일러의 callbacks 시험에서 minor GC가 major GC로 전환됐습니다. 프로그램 종료 시 완료 횟수는 각각 0회, 관리 바이트도 0이었습니다. 시험이 요구한 완료된 minor GC를 확인하지 못해 2회차에서 중단됐고 3회차는 실행하지 않았습니다. [Intel 원로그](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46329114576/job/141554601853) [로컬 증빙](measurements/bootstrap-d9027ca3.zip) · [러너별 원자료](measurements/native-gc-46329114576.zip)
 
-`async bird?.feed(amount())`에서 수신자는 한 번 평가됩니다. 수신자가 nil이면 인자를 건너뛰고 완료된 태스크를 반환합니다. 다중 await, 부작용·캡처, 제네릭·가변·연쇄 호출, 암시·명시 반환의 68개 사례에서 두 컴파일러가 매회 정상 48개와 오류 20개를 확인했습니다. 32개 태스크가 같은 결과를 기다리는 시험까지 세 GC 설정의 414개 판정이 일치했습니다. [입력·출력·진단](measurements/bootstrap-34fc3094.zip)
+`async bird?.feed(amount())`에서 수신자는 한 번 평가됩니다. 수신자가 nil이면 인자를 건너뛰고 완료된 태스크를 반환합니다. 다중 await, 부작용·캡처, 제네릭·가변·연쇄 호출, 암시·명시 반환의 68개 사례에서 두 컴파일러가 매회 정상 48개와 오류 20개를 확인했습니다. 32개 태스크가 같은 결과를 기다리는 시험까지 세 GC 설정의 414개 판정이 일치했습니다. [입력·출력·진단](measurements/bootstrap-d9027ca3.zip)
 
-LF, CRLF, 혼합 줄바꿈의 패키지 잠금 파일을 확인했습니다. 같은 빌드가 내보낸 UTF-8 문자열을 다른 모듈이 C ABI로 가져올 때 소유한 반환 버퍼를 관리 문자열에 복사한 후 해제합니다. 이 경로를 1,009회 실행한 macOS 검사에서 두 컴파일러 모두 누수가 0개였습니다. 외부 C 함수에서 빌려 온 포인터는 기존 소유권 규칙을 따릅니다. [테스트 원문과 결과](measurements/bootstrap-34fc3094.zip)
+정수 18014399583223809를 직접 f32로 바꾸면 가장 가까운 값 18014400656965632로 반올림됩니다. 같은 정수를 f64로 먼저 바꾸고 f32로 좁히면 18014398509481984입니다. 두 컴파일러에서 양수·음수와 중간값을 포함한 1,380개의 입력을 세 GC 설정으로 대조했습니다. [반올림 기대값과 이전 구현 대조](measurements/bootstrap-d9027ca3.zip)
 
-Windows x86-64의 추가 PE32 검사는 `success`였습니다. 한 회차에 두 컴파일러가 공개 명세 138개를 모두 통과한 횟수는 3/3, 부트스트랩 바이트 일치 3/3, DLL 검사 3/3, 힙 프로그램 실행 6/6이었습니다. [Windows 원로그](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46320853872/job/141528404209)
+표준 수학 함수의 부호 있는 0 동률에서는 호스트 수학 라이브러리 차이가 관측됐습니다. macOS에서 min과 max는 인자 순서와 관계없이 각각 −0과 +0을 반환했고, ARMv7 Linux의 glibc에서는 두 함수 모두 첫 인자의 0 부호를 반환했습니다. 이 동작은 이번 커밋의 플랫폼 간 차이로 남아 있습니다. [같은 Naviary 소스와 양쪽 출력](measurements/bootstrap-d9027ca3.zip)
 
-포매터, 테스트 실행기, 패키지 명령, C 헤더 생성은 Rust CLI가 제공합니다. 자체 컴파일러는 표준 입력에서 소스를 읽고 C를 출력합니다. [부트스트랩 사용법](../compiler/bootstrap/README.md) · [직전 결과](https://github.com/Naviary-Sanctuary/Naviary/blob/21ebd266c9735f91367f67913dc922e7fff9fef6/spec/conformance.md)
+Map의 키·값이나 Set의 원소가 처음 참조형으로 바뀌는 시점과 마킹 중 삽입한 객체의 생존을 검사했습니다. macOS·Linux의 로컬 교차 측정과 6개 네이티브 러너의 성능 결과를 각각 남겼습니다. [GC 참조 유지와 수집 검증](measurements/bootstrap-d9027ca3.zip) · [성능 결과](performance.md)
+
+Windows x86-64의 추가 PE32 검사는 `success`였습니다. 한 회차에 두 컴파일러가 공개 명세 138개를 모두 통과한 횟수는 3/3, 부트스트랩 바이트 일치 3/3, DLL 검사 3/3, 힙 프로그램 실행 6/6이었습니다. [Windows 원로그](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46329114576/job/141554601908)
+
+포매터, 테스트 실행기, 패키지 명령, C 헤더 생성은 Rust CLI가 제공합니다. 자체 컴파일러는 표준 입력에서 소스를 읽고 C를 출력합니다. [부트스트랩 사용법](../compiler/bootstrap/README.md) · [직전 결과](https://github.com/Naviary-Sanctuary/Naviary/blob/1b9d8ababda1a4d3915d8f7484007ebca8701dff/spec/conformance.md)
 
 ### 이전 49848070 결과
 
