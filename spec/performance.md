@@ -1,10 +1,16 @@
 # GC 성능과 메모리 사용
 
+## 66b5ed7c 네이티브 GC 검증
+
+소스 `66b5ed7c`에서 6/6개 네이티브 러너가 언어 명세와 로드맵 검사를 세 번 통과했습니다. 그래프 수정 중 수집은 1/6곳, 단독 수집은 5/6곳, 5분 서비스는 1/6곳에서 기준을 충족했습니다. 세 기준을 모두 충족한 곳은 0/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46408791956)
+
+[환경별 처리량과 GC 정지](measurements/README.md)
+
 ## 75efd43a 네이티브 GC 검증
 
 소스 `75efd43a`에서 6/6개 네이티브 러너가 언어 명세와 로드맵 검사를 세 번 통과했습니다. 그래프 수정 중 수집은 0/6곳, 단독 수집은 6/6곳, 5분 서비스는 1/6곳에서 기준을 충족했습니다. 세 기준을 모두 충족한 곳은 0/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46398325629)
 
-[환경별 처리량과 GC 정지](measurements/README.md)
+[환경별 처리량과 GC 정지](https://github.com/Naviary-Sanctuary/Naviary/blob/7121420990737c7e0c5458222c44b42582dc24eb/spec/measurements/README.md)
 
 ## 5d6dfb8a 네이티브 GC 검증
 

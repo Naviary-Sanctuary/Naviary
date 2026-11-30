@@ -17,7 +17,9 @@ The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and 
 
 ## Current verification results
 
-At `75efd43a`, 6/6 native runners completed three rounds of language and roadmap verification. The graph, isolated collection and 300-second service gates passed on 0/6, 6/6 and 1/6 hosts. [Platform measurements](measurements/README.md) · [Compiler and runtime checks](measurements/bootstrap-75efd43a.zip)
+At `66b5ed7c`, 6/6 native runners completed three rounds of language and roadmap verification. The graph, isolated collection and 300-second service gates passed on 1/6, 5/6 and 1/6 hosts. [Platform measurements](measurements/README.md) · [Compiler and runtime checks](measurements/bootstrap-66b5ed7c.zip)
+
+At `75efd43a`, 6/6 native runners completed three rounds of language and roadmap verification. The graph, isolated collection and 300-second service gates passed on 0/6, 6/6 and 1/6 hosts. [Platform measurements](https://github.com/Naviary-Sanctuary/Naviary/blob/7121420990737c7e0c5458222c44b42582dc24eb/spec/measurements/README.md) · [Compiler and runtime checks](measurements/bootstrap-75efd43a.zip)
 
 At `5d6dfb8a`, 6/6 native runners passed three language and roadmap rounds. The graph, isolated collection, and 300-second service gates passed on 0/6, 6/6, and 2/6 hosts. All six native platforms exercised automatic nursery collection in queues of 8,192 and 65,536 tasks, including suspended waiters, recently allocated handles and the final empty heap. [Per-host results](https://github.com/Naviary-Sanctuary/Naviary/blob/08726855d9b09f7d6dd8fb484ba7aa8c9e5b26c5/spec/measurements/README.md) · [Compiler and ABI evidence](measurements/bootstrap-5d6dfb8a.zip)
 
