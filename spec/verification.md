@@ -17,7 +17,9 @@ The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and 
 
 ## Current verification results
 
-At `5d6dfb8a`, 6/6 native runners passed three language and roadmap rounds. The graph, isolated collection, and 300-second service gates passed on 0/6, 6/6, and 2/6 hosts. All six native platforms exercised automatic nursery collection in queues of 8,192 and 65,536 tasks, including suspended waiters, recently allocated handles and the final empty heap. [Per-host results](measurements/README.md) · [Compiler and ABI evidence](measurements/bootstrap-5d6dfb8a.zip)
+At `75efd43a`, 6/6 native runners completed three rounds of language and roadmap verification. The graph, isolated collection and 300-second service gates passed on 0/6, 6/6 and 1/6 hosts. [Platform measurements](measurements/README.md) · [Compiler and runtime checks](measurements/bootstrap-75efd43a.zip)
+
+At `5d6dfb8a`, 6/6 native runners passed three language and roadmap rounds. The graph, isolated collection, and 300-second service gates passed on 0/6, 6/6, and 2/6 hosts. All six native platforms exercised automatic nursery collection in queues of 8,192 and 65,536 tasks, including suspended waiters, recently allocated handles and the final empty heap. [Per-host results](https://github.com/Naviary-Sanctuary/Naviary/blob/08726855d9b09f7d6dd8fb484ba7aa8c9e5b26c5/spec/measurements/README.md) · [Compiler and ABI evidence](measurements/bootstrap-5d6dfb8a.zip)
 
 At `77c14b49`, 6/6 native runners passed three language and roadmap rounds. The graph, isolated collection, and 300-second service gates passed on 1/6, 5/6, and 2/6 hosts. Both compilers exercised the updated Map key rules. The class runtime checks include pointer fields at ordinals 575 and 1152, retained across minor and concurrent major collections. [Per-host results](https://github.com/Naviary-Sanctuary/Naviary/blob/6a0769ee7912e526559ae2a45ee61b87fae68519/spec/measurements/README.md) · [Compiler and ABI evidence](measurements/bootstrap-77c14b49.zip)
 
