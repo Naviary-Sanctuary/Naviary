@@ -96,7 +96,7 @@ static struct {
 #ifdef NAVIARY_ASAN_FIBERS
     TaskFiber *switched_from;
 #endif
-    size_t count, capacity;
+    size_t count, capacity, frame_root_count;
     TaskFiber *frame_roots;
     uintptr_t *handles;
 } tasks;
@@ -716,9 +716,15 @@ static void mark_roots(bool minor, bool snapshot) {
     mark_frames(gc.frames, gc.locals, minor, snapshot, offset);
     if (!tasks.active) return;
     if (tasks.active != &tasks.main) mark_frames(tasks.main.frames, tasks.main.locals, minor, snapshot, offset);
-    if (!minor && (gc.snapshot_task_count || many_tasks)) {
+    if (many_tasks || (!minor && gc.snapshot_task_count)) {
         for (TaskFiber *fiber = tasks.frame_roots; fiber; fiber = fiber->next)
-            if (fiber != tasks.active && fiber->frames) mark_frames(fiber->frames, fiber->locals, false, snapshot, offset);
+            if (fiber != tasks.active && fiber->frames) mark_frames(fiber->frames, fiber->locals, minor, snapshot, offset);
+        if (minor) {
+            // At minor entry, newly allocated handles precede every promoted handle in spawn order.
+            for (TaskFiber *fiber = tasks.all; fiber && fiber->handle.as.p->generation == gc.generation; fiber = fiber->next)
+                shade(fiber->handle, true);
+            return;
+        }
         // Earlier handles are owned by the snapshot. Later ones were born in this mark.
         if (gc.snapshot_task_count) return;
         if (snapshot) {
@@ -1253,9 +1259,13 @@ void na_safepoint(void) {
     bool minor = false;
     const char *path = "safepoint-no-work";
     if (gc.phase == IDLE && gc.debt >= gc.threshold) {
+        size_t task_roots = tasks.count;
+        // For a large queue, only young handles and the suffix with started tasks need a nursery scan.
+        if (tasks.count > 256 && gc.nursery_objects < tasks.count - tasks.frame_root_count)
+            task_roots = gc.nursery_objects + tasks.frame_root_count;
         // A long interval without a safepoint or a large live pointer array can overwhelm a minor pause.
         if (gc.major_debt >= gc.major_target || gc.debt > gc.threshold * 2 ||
-            (tasks.count > 32768 || gc.root_slots - gc.tenured_root_slots > 32768 - tasks.count) ||
+            (task_roots > 32768 || gc.root_slots - gc.tenured_root_slots > 32768 - task_roots) ||
             gc.nursery_edges > 16384 || gc.nursery_objects > 16384 || gc.remembered_work > 16384) {
             path = "safepoint-major-start";
             begin_collection(true, 0);
@@ -2347,6 +2357,7 @@ static void task_entry(void) {
     }
     if (tasks.frame_roots == self) tasks.frame_roots = self->next;
     tasks.count--;
+    tasks.frame_root_count--;
     if (tasks.handles && self->handle_index < tasks.count) {
         uintptr_t moved=tasks.handles[tasks.count];
         ((NaObj *)moved)->task->handle_index=self->handle_index;
@@ -2385,7 +2396,13 @@ static void transfer_task(bool finished) {
 #endif
     if (to != &tasks.main && !to->stack) {
         // New tasks normally start FIFO. A different dispatch order includes the whole list.
-        tasks.frame_roots = to->next == tasks.frame_roots ? to : tasks.all;
+        if (to->next == tasks.frame_roots) {
+            tasks.frame_roots = to;
+            tasks.frame_root_count++;
+        } else {
+            tasks.frame_roots = tasks.all;
+            tasks.frame_root_count = tasks.count;
+        }
 #ifdef _WIN32
         to->stack=CreateFiberEx(0,1024*1024,FIBER_FLAG_FLOAT_SWITCH,task_entry,NULL);
         if (!to->stack) na_fail("cannot allocate task fiber");

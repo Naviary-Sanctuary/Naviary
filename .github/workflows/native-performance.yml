@@ -262,4 +262,6 @@ jobs:
           for pass in 1 2 3; do
             NAVIARY_GC_VERBOSE=1 "$program" pending-tasks 2>&1 | sed "s/^/PENDING $pass /"
             NAVIARY_GC_VERBOSE=1 "$program" mixed-tasks 2>&1 | sed "s/^/MIXED $pass /"
+            NAVIARY_GC_VERBOSE=1 "$program" nursery-tasks 2>&1 | sed "s/^/NURSERY $pass /"
+            NAVIARY_GC_VERBOSE=1 "$program" large-nursery-tasks 2>&1 | sed "s/^/LARGE-NURSERY $pass /"
           done

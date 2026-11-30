@@ -27,9 +27,14 @@ static NaValue pending_task(NaValue self, const NaValue *args) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && (!strcmp(argv[1], "pending-tasks") || !strcmp(argv[1], "mixed-tasks"))) {
-        waiters = !strcmp(argv[1], "mixed-tasks") ? 8 : 0;
-        const size_t count = 32768;
+    bool large_nursery = argc == 2 && !strcmp(argv[1], "large-nursery-tasks");
+    bool nursery = large_nursery || (argc == 2 && !strcmp(argv[1], "nursery-tasks"));
+    if (argc == 2 && (nursery || !strcmp(argv[1], "pending-tasks") || !strcmp(argv[1], "mixed-tasks"))) {
+        waiters = strcmp(argv[1], "pending-tasks") ? 8 : 0;
+        size_t count = 32768;
+        if (nursery) count = large_nursery ? 65536 : 8192;
+        size_t early_completions = nursery ? 1 : 0;
+        NaValue completed = na_nil(), moved = na_nil();
         static const NaMethod entry = pending_task;
         na_init();
         na_gc_threshold(SIZE_MAX / 8);
@@ -38,10 +43,16 @@ int main(int argc, char **argv) {
         na_enter(&frame, &root, 1, NULL);
         root = na_closure(&entry, &value, 1);
         for (size_t i = 0; i < count; i++) {
-            if (waiters && i == waiters) enqueue_task(&tasks.main);
+            if (waiters && i == waiters + early_completions) enqueue_task(&tasks.main);
             last = na_spawn(root);
+            if (nursery && i == waiters) completed = last;
         }
-        root = na_nil(); // The scheduler owns every handle and the shared thunk.
+        root = completed; // All queued handles and the shared thunk belong to the scheduler.
+        if (nursery) {
+            na_collect(true);
+            NaValue capture = na_int(100);
+            moved = na_spawn(na_closure(&entry, &capture, 1)); // Early completion moves this young handle into the dense vector.
+        }
         if (waiters) {
             waited = last;
             transfer_task(false); // Resume main after the first eight tasks suspend on last.
@@ -52,8 +63,60 @@ int main(int argc, char **argv) {
                 frames++;
                 if (w->locals) locals++;
             }
-            assert(tasks.count == count && pending_runs == waiters);
+            assert(tasks.count == count && pending_runs == waiters + early_completions);
             assert(frames == waiters && locals == waiters / 2);
+        }
+        if (nursery) {
+            assert(!completed.as.p->task && na_await(completed).as.i == 17);
+            size_t automatic = 0, escalated = 0;
+            uint64_t elapsed = 0, cpu = 0;
+            for (int pass = 0; pass < 2; pass++) {
+                NaValue fresh[2] = {moved, na_nil()}; // These C locals are deliberately absent from every GC frame.
+                for (int j = pass == 0 ? 1 : 0; j < 2; j++) {
+                    NaValue capture = na_int(100 + 2 * pass + j);
+                    fresh[j] = na_spawn(na_closure(&entry, &capture, 1));
+                }
+                (void)na_object(NULL, 0, 0);
+                NaStats before = na_stats();
+                if (pass == 0) {
+                    na_collect(false);
+                    assert(na_stats().minor_cycles == before.minor_cycles + 1);
+                } else {
+                    na_gc_threshold(gc.debt); // Trigger automatic collection without a large allocation interval.
+                    uint64_t wall_start = clock_ns(CLOCK_MONOTONIC);
+                    uint64_t cpu_start = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+                    na_safepoint();
+                    cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu_start;
+                    elapsed = clock_ns(CLOCK_MONOTONIC) - wall_start;
+                    NaStats progress = na_stats();
+                    automatic = progress.minor_cycles - before.minor_cycles;
+                    escalated = progress.escalated_minor_cycles - before.escalated_minor_cycles;
+                    assert(automatic + escalated == 1);
+                    na_gc_threshold(SIZE_MAX / 8);
+                    if (escalated) na_collect(false); // Wait for the deadline-triggered major before checking the heap.
+                }
+                NaStats after = na_stats();
+                assert(after.objects + 1 == before.objects && after.collected == before.collected + 1);
+                for (int j = 0; j < 2; j++) {
+                    NaValue capture = na_field(na_field(fresh[j], 0), 0);
+                    assert(capture.tag == NA_INT && capture.as.i == 100 + 2 * pass + j);
+                }
+                last = fresh[1];
+            }
+            root = last;
+            NaValue result = na_await(root);
+            assert(result.tag == NA_INT && result.as.i == 103);
+            assert(!tasks.count && pending_runs == count + 4 && waiter_checksum == 36);
+            na_leave(&frame);
+            na_collect(true);
+            NaStats final = na_stats();
+            assert(!final.objects && !final.bytes);
+            printf("mature_queue=%zu completed_before=1 suspended_waiters=%zu fresh_handles=4 explicit_minor=1"
+                   " automatic_minor=%zu escalated_minor=%zu automatic_wall_ns=%" PRIu64 " automatic_cpu_ns=%" PRIu64
+                   " ran=%zu waiter_checksum=%zu final_objects=%zu final_bytes=%zu\n",
+                   count, waiters, automatic, escalated, elapsed, cpu, pending_runs, waiter_checksum, final.objects, final.bytes);
+            na_shutdown();
+            return 0;
         }
         (void)na_object(NULL, 0, 0); // Keep one unreachable object for the final root scan.
         NaStats before = na_stats();
