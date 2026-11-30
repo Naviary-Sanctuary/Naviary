@@ -403,6 +403,28 @@ int main(int argc, char **argv) {
     na_collect(true);
     assert(na_stats().objects == 0 && na_stats().bytes == 0);
 
+    root[0] = na_string("🦜", 4);
+    size_t before_scalar = na_stats().objects;
+    root[2] = na_index(root[0], na_int(0));
+    assert(na_stats().objects == before_scalar && na_equal(root[0], root[2]));
+    root[1] = na_string("\0", 1);
+    size_t before_split = na_stats().objects;
+    root[2] = na_builtin("split", root, 2);
+    assert(na_stats().objects == before_split + 1 && na_length(root[2]).as.i == 1);
+    root[0] = root[1] = na_nil();
+    na_collect(true);
+    assert(na_equal(na_index(root[2], na_int(0)), na_string("🦜", 4)));
+    root[0] = na_string("a\0b", 3);
+    root[1] = na_string("\0", 1);
+    assert(na_builtin("contains", root, 2).as.i);
+    root[2] = na_builtin("split", root, 2);
+    assert(na_length(root[2]).as.i == 2);
+    assert(na_equal(na_index(root[2], na_int(0)), na_string("a", 1)));
+    assert(na_equal(na_index(root[2], na_int(1)), na_string("b", 1)));
+    memset(root, 0, sizeof root);
+    na_collect(true);
+    assert(na_stats().objects == 0 && na_stats().bytes == 0);
+
     // Partially occupied string pages keep their live contents and reuse the vacant slots.
     char medium[16384];
     memset(medium, 'b', sizeof medium);

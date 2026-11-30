@@ -8,6 +8,8 @@
 
 static size_t pending_runs, waiters, waiter_checksum;
 static NaValue waited;
+static bool private_waiters;
+static NaValue *host_slot;
 
 static NaValue pending_task(NaValue self, const NaValue *args) {
     (void)args;
@@ -17,11 +19,16 @@ static NaValue pending_task(NaValue self, const NaValue *args) {
         na_set_field(local, 0, na_int((int64_t)id));
         NaLocalFrame private_frame;
         NaFrame public_frame;
-        NaFrame *frame = id % 2 ? &public_frame : &private_frame.frame;
-        if (id % 2) na_enter(frame, &local, 1, NULL);
+        bool public = !private_waiters && id % 2;
+        NaFrame *frame = public ? &public_frame : &private_frame.frame;
+        if (public && id == 1) host_slot = &local;
+        if (public) na_enter(frame, &local, 1, NULL);
         else na_enter_local(&private_frame, &local, 1, NULL);
         NaValue result = na_await(waited);
         assert(result.tag == NA_INT && result.as.i == 17);
+        if (private_waiters && tasks.frame_root_count == 256) {
+            assert(tasks.handles && !tasks.parked_roots && !tasks.parked_capacity);
+        }
         NaValue field = na_field(local, 0);
         assert(field.tag == NA_INT && field.as.i == (int64_t)id);
         waiter_checksum += (size_t)field.as.i;
@@ -231,6 +238,47 @@ int main(int argc, char **argv) {
     na_leave(&caller.frame);
     na_collect(true);
     assert(na_stats().objects == 0 && na_stats().bytes == 0);
+
+    // A suspended private frame is stable across majors until its task resumes.
+    // An embedder can replace a public frame's root between collections.
+    for (unsigned scenario = 0; scenario < 2; scenario++) {
+        private_waiters = scenario == 0;
+        host_slot = NULL;
+        waiters = 257;
+        pending_runs = waiter_checksum = 0;
+        static const NaMethod entry = pending_task;
+        NaValue value = na_int(17), holder = na_closure(&entry, &value, 1);
+        NaFrame main_frame;
+        na_enter(&main_frame, &holder, 1, NULL);
+        for (size_t i = 0; i < waiters; i++) na_spawn(holder);
+        enqueue_task(&tasks.main);
+        waited = na_spawn(holder);
+        transfer_task(false);
+        assert(pending_runs == waiters && tasks.count == waiters + 1);
+        for (unsigned cycle = 0; cycle < 3; cycle++) {
+            na_request_major();
+            na_collect(false);
+        }
+        if (private_waiters) {
+            assert(tasks.parked_state == PARKED_CACHED && tasks.parked_count >= waiters);
+        } else {
+            assert(host_slot && tasks.parked_state == PARKED_UNCACHED);
+            *host_slot = na_object(NULL, 0, 1);
+            na_set_field(*host_slot, 0, na_int(1));
+            na_request_major();
+            na_collect(false);
+            assert(na_field(*host_slot, 0).as.i == 1);
+        }
+        while (tasks.count) {
+            holder = tasks.all->handle;
+            assert(na_await(holder).as.i == 17);
+        }
+        assert(tasks.parked_state == PARKED_CHANGED);
+        assert(waiter_checksum == waiters * (waiters + 1) / 2);
+        na_leave(&main_frame);
+        na_collect(true);
+        assert(na_stats().objects == 0 && na_stats().bytes == 0);
+    }
     na_shutdown();
     return 0;
 }

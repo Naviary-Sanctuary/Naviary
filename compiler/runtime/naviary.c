@@ -106,7 +106,9 @@ static struct {
 #endif
     size_t count, capacity, frame_root_count;
     TaskFiber *frame_roots;
-    uintptr_t *handles;
+    uintptr_t *handles, *parked_roots;
+    size_t parked_capacity, parked_count;
+    enum { PARKED_CHANGED, PARKED_SEEN, PARKED_CACHED, PARKED_UNCACHED } parked_state;
 } tasks;
 static void transfer_task(bool finished);
 typedef struct { uint64_t hash; NaPayload key, value; uint8_t key_tag, value_tag; } Entry;
@@ -741,8 +743,52 @@ static void mark_roots(bool minor, bool snapshot) {
     if (!tasks.active) return;
     if (tasks.active != &tasks.main) mark_frames(tasks.main.frames, tasks.main.locals, minor, snapshot, offset);
     if (many_tasks || (!minor && gc.snapshot_task_count)) {
-        for (TaskFiber *fiber = tasks.frame_roots; fiber; fiber = fiber->next)
-            if (fiber != tasks.active && fiber->frames) mark_frames(fiber->frames, fiber->locals, minor, snapshot, offset);
+        // Reuse suspended roots only across major snapshots with no intervening task switch.
+        bool group = !minor && tasks.frame_root_count > 256;
+        if (group && tasks.parked_state == PARKED_CACHED && (snapshot || gc.snapshot_task_count)) {
+            if (snapshot && tasks.parked_count) {
+                memcpy(gc.snapshot + *offset, tasks.parked_roots, tasks.parked_count * sizeof *gc.snapshot);
+                *offset += tasks.parked_count;
+            }
+        } else {
+            size_t begin = *offset;
+            bool capture = group && snapshot && tasks.parked_state == PARKED_SEEN;
+            for (TaskFiber *fiber = tasks.frame_roots; fiber; fiber = fiber->next) {
+                if (fiber == tasks.active || !fiber->frames) continue;
+                mark_frames(fiber->frames, fiber->locals, minor, snapshot, offset);
+                if (capture) {
+                    NaLocalFrame *local = fiber->locals;
+                    for (NaFrame *f = fiber->frames; f; f = f->previous) {
+                        if (!local || &local->frame != f) {
+                            capture = false;
+                            tasks.parked_state = PARKED_UNCACHED;
+                            break;
+                        }
+                        local = local->caller;
+                    }
+                }
+            }
+            if (capture) {
+                size_t count = *offset - begin;
+                if (count > tasks.parked_capacity) {
+                    uintptr_t *roots = realloc(tasks.parked_roots, storage_size(count, sizeof *roots, 0));
+                    if (roots) {
+                        tasks.parked_roots = roots;
+                        tasks.parked_capacity = count;
+                    }
+                }
+                if (count <= tasks.parked_capacity) {
+                    if (count) memcpy(tasks.parked_roots, gc.snapshot + begin, count * sizeof *gc.snapshot);
+                    tasks.parked_count = count;
+                    tasks.parked_state = PARKED_CACHED;
+                } else {
+                    // The normal snapshot already contains every suspended root.
+                    tasks.parked_state = PARKED_UNCACHED;
+                }
+            } else if (group && snapshot && tasks.parked_state == PARKED_CHANGED) {
+                tasks.parked_state = PARKED_SEEN;
+            }
+        }
         if (minor) {
             // At minor entry, newly allocated handles precede every promoted handle in spawn order.
             for (TaskFiber *fiber = tasks.all; fiber && fiber->handle.as.p->generation == gc.generation; fiber = fiber->next)
@@ -1444,6 +1490,7 @@ void na_shutdown(void) {
         free(f);
     }
     free(tasks.handles);
+    free(tasks.parked_roots);
     memset(&tasks,0,sizeof tasks);
     for (size_t i = 0; i < 128; i++) pthread_mutex_destroy(&gc.edges[i]);
     while (gc.pages) {
@@ -1905,6 +1952,7 @@ NaValue na_index(NaValue container, NaValue key) {
     if (obj->kind == ARRAY) return (NaValue){obj->element_tags[i], obj->data.elements[i]};
     if (obj->kind == RANGE) return na_int(obj->data.start + key.as.i);
     if (obj->kind == STRING) {
+        if (obj->capacity == 1) return container;
         const char *s = obj->data.bytes;
         if (obj->capacity == obj->length) return na_string(s + i, 1);
         size_t index = 0, offset = 0;
@@ -2225,6 +2273,10 @@ NaValue na_binary(const char *op, NaValue a, NaValue b) {
 
 static size_t find_bytes(const char *s, size_t n, const char *needle, size_t m) {
     if (!m) return 0;
+    if (m == 1) {
+        const char *at = memchr(s, (unsigned char)needle[0], n);
+        return at ? (size_t)(at - s) : SIZE_MAX;
+    }
     if (n >= m) {
         for (size_t i = 0; i <= n - m; i++)
             if (s[i] == needle[0] && !memcmp(s + i, needle, m)) return i;
@@ -2404,6 +2456,12 @@ static void task_entry(void) {
     if (tasks.frame_roots == self) tasks.frame_roots = self->next;
     tasks.count--;
     tasks.frame_root_count--;
+    if (tasks.frame_root_count == 256 && tasks.parked_roots) {
+        free(tasks.parked_roots);
+        tasks.parked_roots=NULL;
+        tasks.parked_capacity=tasks.parked_count=0;
+        tasks.parked_state=PARKED_CHANGED;
+    }
     if (tasks.handles && self->handle_index < tasks.count) {
         uintptr_t moved=tasks.handles[tasks.count];
         ((NaObj *)moved)->task->handle_index=self->handle_index;
@@ -2479,6 +2537,7 @@ static void transfer_task(bool finished) {
         if (gc.locals->tenured) gc.tenured_root_slots -= gc.locals->frame.count;
         gc.locals->tenured = false;
     }
+    if (tasks.parked_state != PARKED_CHANGED) tasks.parked_state=PARKED_CHANGED;
     tasks.active=to;
     tasks.slice=0;
 #ifdef NAVIARY_ASAN_FIBERS
@@ -2961,7 +3020,7 @@ NaValue na_builtin(const char *name, const NaValue *args, size_t argc) {
                 size_t i = 0;
                 for (;;) {
                     size_t pos = find_bytes(s + i, n - i, sep, m);
-                    na_append(list, na_string(s + i, pos == SIZE_MAX ? n - i : pos));
+                    na_append(list, !i && pos == SIZE_MAX ? a : na_string(s + i, pos == SIZE_MAX ? n - i : pos));
                     if (pos == SIZE_MAX) break;
                     i += pos + m;
                 }

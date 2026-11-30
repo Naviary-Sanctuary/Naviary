@@ -2847,7 +2847,7 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         if count>=256 {
             definition+="NaValue *const r=calloc("+toString(count+1)+",sizeof(NaValue));if(!r)\{fputs(\"Naviary runtime error: out of memory\\n\",stderr);exit(1);\}\n"
         } else {definition+="NaValue r["+toString(count+1)+"]=\{0\};\n"}
-        definition+="NaFrame frame;na_enter(&frame,r,"+toString(count+1)+",NULL);\n"
+        definition+="NaLocalFrame frame;na_enter_local(&frame,r,"+toString(count+1)+",NULL);\n"
         let values=""
         i=0
         while i<count {
@@ -2856,7 +2856,7 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
             values+=registers[i];i+=1
         }
         const result="r["+toString(count)+"]"
-        definition+=result+"="+dispatch+";NaValue out="+result+";na_leave(&frame);"
+        definition+=result+"="+dispatch+";NaValue out="+result+";na_leave(&frame.frame);"
         if count>=256 {definition+="free(r);"}
         definition+="return out;\n\}"
         const entry=find(lambdaBodies,lambdaBodies.length(),site)
@@ -4707,7 +4707,7 @@ func emitReturn(slot: string) {
     if deferEnabled[0] {
         if deferDepth[0] == 0 {writeInstruction(deferSlots[2]+"="+result+";")}
         writeInstruction("goto defer_dispatch;")
-    } else {writeInstruction("\{NaValue value="+result+";na_leave(&frame);free(allocated);return value;\}")}
+    } else {writeInstruction("\{NaValue value="+result+";na_leave(&frame.frame);free(allocated);return value;\}")}
 }
 func conditional(resultType: string, value: string[]) -> bool {
     let condition: string[] = []
@@ -5213,7 +5213,7 @@ func flushFrame(first: int) -> string {
     if count > 256 {
         output.append("NaValue *const allocated=calloc("+toString(count)+",sizeof(NaValue));if(!allocated)\{fputs(\"Naviary runtime error: out of memory\\n\",stderr);exit(1);\}NaValue *const r=allocated;")
     } else {output.append("NaValue *const allocated=NULL;NaValue r["+toString(count)+"]=\{0\};")}
-    output.append("NaFrame frame;na_enter(&frame,r,"+toString(count)+",NULL);")
+    output.append("NaLocalFrame frame;na_enter_local(&frame,r,"+toString(count)+",NULL);")
     let i = 0
     if boxing[0] {
         while i < boxCount[0] {
@@ -5239,7 +5239,7 @@ func flushFrame(first: int) -> string {
             }
             i += 1
         }
-        output.append("\}\}NaValue value="+deferSlots[2]+";na_leave(&frame);free(allocated);return value;")
+        output.append("\}\}NaValue value="+deferSlots[2]+";na_leave(&frame.frame);free(allocated);return value;")
     }
     deferEnabled[0] = false
     boxCount[0] = 0
