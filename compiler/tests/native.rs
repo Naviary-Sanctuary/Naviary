@@ -226,23 +226,50 @@ fn linked_runtime_preserves_gc_and_standard_library_invariants() {
     let dir = BuildDir::create(&env::temp_dir()).unwrap();
     let staging = BuildDir::create(dir.path()).unwrap();
     staging.install_runtime(dir.path()).unwrap();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/test.c");
+    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
     let binary = dir.path().join("runtime-test");
-    let compiled = Command::new(env::var_os("CLANG").unwrap_or_else(|| "clang".into()))
-        .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
-        .arg(source)
-        .arg("-I")
-        .arg(dir.path())
-        .arg(dir.path().join("libnaviary_runtime.a"))
-        .args(["-lm", "-pthread", "-o"])
-        .arg(&binary)
+    let epoch = dir.path().join("runtime-epoch");
+    for (source, output) in [("test.c", &binary), ("test_epoch.c", &epoch)] {
+        let compiled = Command::new(env::var_os("CLANG").unwrap_or_else(|| "clang".into()))
+            .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
+            .arg(runtime.join(source))
+            .arg("-I")
+            .arg(dir.path())
+            .arg(dir.path().join("libnaviary_runtime.a"))
+            .args(["-lm", "-pthread", "-o"])
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+    }
+    let rolled = Command::new(&epoch).output().unwrap();
+    assert!(
+        rolled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rolled.stderr)
+    );
+    for phase in ["minor", "major"] {
+        let selected = Command::new(&binary)
+            .arg("first-collection")
+            .env("NAVIARY_GC_FIRST", phase)
+            .output()
+            .unwrap();
+        assert!(
+            selected.status.success(),
+            "{}",
+            String::from_utf8_lossy(&selected.stderr)
+        );
+    }
+    let invalid_first = Command::new(&binary)
+        .env("NAVIARY_GC_FIRST", "unknown")
         .output()
         .unwrap();
-    assert!(
-        compiled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
+    assert!(!invalid_first.status.success());
+    assert!(String::from_utf8_lossy(&invalid_first.stderr).contains("invalid NAVIARY_GC_FIRST"));
     let invalid_task = Command::new(&binary)
         .arg("invalid-task-entry")
         .output()

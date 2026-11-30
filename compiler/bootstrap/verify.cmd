@@ -28,21 +28,21 @@ for %%S in (foreign unicode generic_classes generic_functions field_initializers
     "%work%\stage3.exe" < %%S.navi > "%work%\sample.c" || goto done
     "%CLANG%" -std=c11 -O2 -Wall -Werror -I"%work%" "%work%\sample.c" "%work%\libnaviary_runtime.a" -Wl,-Bstatic,-lwinpthread,-Bdynamic -pthread -lm -o "%work%\sample.exe" || goto done
     setlocal
-    for %%R in (foreign unicode generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance classes optionals globals defer floats results collections callbacks records tuples) do if "%%S"=="%%R" set "NAVIARY_GC_THRESHOLD=1"
+    set "check_major="
+    for %%R in (foreign unicode generic_classes generic_functions field_initializers tasks enums patterns lambdas interfaces inheritance classes optionals globals defer floats results collections callbacks records tuples) do if "%%S"=="%%R" set "check_major=1"
     if "%%S"=="spread_length" (
         "%NAVIARY_PYTHON%" "%sources%check_diagnostics.py" --failure "Naviary runtime error: incorrect number of spread arguments" "%work%\reference.exe" "%work%\sample.exe" || goto done
     ) else if "%%S"=="global_cycle" (
         "%NAVIARY_PYTHON%" "%sources%check_diagnostics.py" --failure "cyclic global initializer" "%work%\reference.exe" "%work%\sample.exe" || goto done
+    ) else if defined check_major (
+        "%NAVIARY_PYTHON%" "%sources%check_collections.py" %%S 1 "%work%\reference.exe" "%work%\sample.exe" || goto done
     ) else (
         "%work%\reference.exe" > "%work%\expected" || goto done
         "%work%\sample.exe" > "%work%\actual" || goto done
         "%compare%" %binary% "%work%\expected" "%work%\actual" > nul || goto done
     )
     for %%R in (foreign generic_classes generic_functions field_initializers tasks enums patterns lambdas callbacks optionals defer globals tuples records) do if "%%S"=="%%R" (
-        set "NAVIARY_GC_THRESHOLD=16K"
-        "%work%\reference.exe" > "%work%\expected" || goto done
-        "%work%\sample.exe" > "%work%\actual" || goto done
-        "%compare%" %binary% "%work%\expected" "%work%\actual" > nul || goto done
+        "%NAVIARY_PYTHON%" "%sources%check_collections.py" %%S 16K "%work%\reference.exe" "%work%\sample.exe" || goto done
     )
     endlocal
 )

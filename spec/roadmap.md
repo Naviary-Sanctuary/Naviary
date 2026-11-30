@@ -280,6 +280,8 @@ NAVIARY_GC_THRESHOLD=10M ./app  # GC trigger threshold
 NAVIARY_GC_VERBOSE=1 ./app      # Print GC statistics
 ```
 
+For a reproducible GC test, set `NAVIARY_GC_FIRST=minor` or `NAVIARY_GC_FIRST=major`. The first automatic collection triggered at the configured allocation threshold completes the selected phase synchronously. Later collections use the adaptive policy. The selection applies again when an embedded runtime is shut down and initialized again.
+
 ## LLVM IR Generation Examples
 
 ### Class to LLVM Struct

@@ -37,35 +37,18 @@ for sample in unicode foreign generic_classes generic_functions field_initialize
     fi
     case "$sample" in
         unicode|foreign|generic_classes|generic_functions|field_initializers|tasks|enums|patterns|lambdas|interfaces|inheritance|classes|optionals|globals|defer|floats|results|collections|callbacks|records|tuples)
-            NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc" || { cat "$work/seed-gc" >&2; exit 1; }
-            NAVIARY_GC_THRESHOLD=1 NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc" || { cat "$work/bootstrap-gc" >&2; exit 1; }
-            for side in seed bootstrap; do
-                if ! grep -Eq 'major=[1-9][0-9]*' "$work/$side-gc"; then
-                    printf '%s failed to exercise a major collection with %s\n' "$sample" "$side" >&2
-                    cat "$work/$side-gc" >&2
-                    exit 1
-                fi
-            done
+            "${NAVIARY_PYTHON:-python3}" "$base/check_collections.py" "$sample" 1 "$work/reference" "$work/$sample"
             ;;
         *)
             "$work/reference" > "$work/expected"
             "$work/$sample" > "$work/actual"
+            cmp "$work/expected" "$work/actual"
             ;;
     esac
     if [ "$sample" = flock ]; then test "$(cat "$work/expected")" = "Flock total 42"; fi
-    cmp "$work/expected" "$work/actual"
     case "$sample" in
         foreign|generic_classes|generic_functions|field_initializers|tasks|enums|patterns|lambdas|callbacks|records|tuples|optionals|globals|defer)
-            NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/reference" > "$work/expected" 2> "$work/seed-gc" || { cat "$work/seed-gc" >&2; exit 1; }
-            NAVIARY_GC_THRESHOLD=16K NAVIARY_GC_VERBOSE=1 "$work/$sample" > "$work/actual" 2> "$work/bootstrap-gc" || { cat "$work/bootstrap-gc" >&2; exit 1; }
-            for side in seed bootstrap; do
-                if ! grep -Eq 'minor=[1-9][0-9]*' "$work/$side-gc"; then
-                    printf '%s failed to exercise a minor collection with %s\n' "$sample" "$side" >&2
-                    cat "$work/$side-gc" >&2
-                    exit 1
-                fi
-            done
-            cmp "$work/expected" "$work/actual"
+            "${NAVIARY_PYTHON:-python3}" "$base/check_collections.py" "$sample" 16K "$work/reference" "$work/$sample"
             ;;
     esac
 done

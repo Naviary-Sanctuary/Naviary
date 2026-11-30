@@ -29,6 +29,29 @@ int main(int argc, char **argv) {
 #endif
     assert(setlocale(LC_CTYPE, "C"));
     na_init();
+    if (argc == 2 && !strcmp(argv[1], "first-collection")) {
+        const char *first = getenv("NAVIARY_GC_FIRST");
+        assert(first && (!strcmp(first, "minor") || !strcmp(first, "major")));
+        bool major = !strcmp(first, "major");
+        for (unsigned run = 0; run < 2; run++) {
+            na_gc_threshold(1);
+            NaValue value = na_string("survivor", 8);
+            NaFrame frame;
+            na_enter(&frame, &value, 1, NULL);
+            na_safepoint();
+            NaStats first = na_stats();
+            assert(first.major_cycles == (size_t)major && first.minor_cycles == (size_t)!major);
+            assert(!strcmp(na_string_cstr(value), "survivor"));
+            na_string("discard", 7);
+            na_safepoint();
+            NaStats next = na_stats();
+            assert(next.minor_cycles == first.minor_cycles && next.major_cycles == first.major_cycles);
+            na_leave(&frame);
+            na_shutdown();
+            if (!run) na_init();
+        }
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "invalid-task-entry")) {
         na_await(na_spawn(na_int(7)));
         return 0;
@@ -99,6 +122,7 @@ int main(int argc, char **argv) {
     root[4] = na_result(true, root[2]);
     na_set_field(root[0], 1, root[1]);
     na_collect(false);
+    na_set_index(root[2], na_float(-1.0), na_int(17));
     for (int i = 0; i < 5000; i++) {
         char text[48];
         int n = snprintf(text, sizeof text, "bird-%d", i);
@@ -117,7 +141,11 @@ int main(int argc, char **argv) {
         assert(na_builtin("Set.contains", (NaValue[]){root[3], key}, 2).as.i);
     }
     assert(na_length(root[3]).as.i == 5000);
-    na_set_index(root[2], na_int(42), na_nil());
+    // Rehashing preserves equivalent keys even when the caller supplies a different representation.
+    assert(na_equal(na_index(root[2], na_int(-1)), na_int(17)));
+    assert(na_builtin("Set.contains", (NaValue[]){root[3], na_string("bird-0", 6)}, 2).as.i);
+    na_set_index(root[2], na_float(42.0), na_nil());
+    assert(na_index(root[2], na_int(42)).tag == NA_NIL && na_length(root[2]).as.i == 5001);
     assert(na_builtin("Map.contains", (NaValue[]){root[2], na_int(42)}, 2).as.i);
     assert(na_builtin("List.get", (NaValue[]){root[1], na_int(-1)}, 2).tag == NA_NIL);
     assert(na_index(na_range(na_int(41), na_int(42), true), na_int(1)).as.i == 42);

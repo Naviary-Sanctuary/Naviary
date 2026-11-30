@@ -97,7 +97,7 @@ static struct {
 #endif
 } tasks;
 static void transfer_task(bool finished);
-typedef struct { uint64_t hash; NaValue key, value; } Entry;
+typedef struct { uint64_t hash; NaPayload key, value; uint8_t key_tag, value_tag; } Entry;
 typedef struct {
     NaObj *next, *remembered_next;
     union { uint64_t remembered_epoch; atomic_bool string_cursor_busy; };
@@ -137,6 +137,7 @@ static struct {
     pthread_cond_t changed;
     pthread_t worker;
     bool running, stopping, verbose, mutator_stopped, frozen_roots_pending;
+    enum { FIRST_AUTO, FIRST_MINOR, FIRST_MAJOR } first_collection;
     atomic_int phase;
     atomic_bool handshake, waiting;
     NaFrame *frames;
@@ -719,10 +720,11 @@ static inline NaValue mark_edges(NaObj *obj, size_t start, size_t end, bool mino
         if (table) {
             Entry entry = obj->data.entries[i];
             if (!entry.hash) continue;
-            shade(entry.key, minor);
-            if (remember && entry.key.tag == NA_REF && entry.key.as.p->generation == gc.generation &&
-                    !entry.key.as.p->state->survived) young = entry.key;
-            value = entry.value;
+            NaValue key = {entry.key_tag, entry.key};
+            shade(key, minor);
+            if (remember && key.tag == NA_REF && key.as.p->generation == gc.generation &&
+                    !key.as.p->state->survived) young = key;
+            value = (NaValue){entry.value_tag, entry.value};
         } else if (obj->kind == OBJECT) {
             const NaType *type = obj->data.type;
             if (type && type->references && !(type->references[i / 64] & (UINT64_C(1) << (i % 64)))) continue;
@@ -894,9 +896,33 @@ static bool collect_minor(uint64_t deadline) {
     return true;
 }
 
-static void begin_major(void) {
-    uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
-    uint64_t start = clock_ns(CLOCK_MONOTONIC);
+static bool begin_collection(bool major, uint64_t deadline) {
+    uint64_t cpu_start = major && gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
+    uint64_t start = major ? clock_ns(CLOCK_MONOTONIC) : 0;
+    // Reuse cycle numbers only with the mutator stopped, no active major and gc.lock held.
+    if (gc.generation >= UINT64_MAX - 1 || gc.mark_epoch == UINT64_MAX || gc.remembered_epoch == UINT64_MAX) {
+        for (Page *page = gc.pages; page; page = page->next) {
+            page->epoch = page->birth_epoch = 0;
+            for (uint64_t bits = page->occupied; bits; bits &= bits - 1) {
+                unsigned slot = (unsigned)__builtin_ctzll(bits);
+                NaObj *obj = (NaObj *)((char *)page->storage + slot * page->stride);
+                obj->generation = obj->generation == gc.generation;
+                // Strings use the same storage for an atomic cursor lock.
+                if (obj->kind != STRING) {
+                    uint64_t epoch = obj->state->remembered_epoch;
+                    obj->state->remembered_epoch = epoch == gc.remembered_epoch ? 2 : epoch >= gc.last_major_remembered_epoch;
+                }
+            }
+        }
+        for (TaskFiber *fiber = &tasks.main; fiber; fiber = fiber == &tasks.main ? tasks.all : fiber->next) {
+            // The running fiber's saved locals may already have returned.
+            NaLocalFrame *frame = !tasks.active || fiber == tasks.active ? gc.locals : fiber->locals;
+            for (; frame; frame = frame->caller) frame->marked_epoch = 0;
+        }
+        gc.generation = gc.mark_epoch = gc.last_major_remembered_epoch = 1;
+        gc.remembered_epoch = 2;
+    }
+    if (!major) return collect_minor(deadline);
     gc.mark_epoch++;
     gc.insert_count = 0;
     gc.unmarked_at_start = gc.stats.objects;
@@ -921,6 +947,7 @@ static void begin_major(void) {
         gc.stats.max_mark_start_ns = ns;
         if (gc.verbose) gc.cpu_at_worst_mark_start_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu_start;
     }
+    return true;
 }
 
 static void finish_mark(bool rescan_roots) {
@@ -936,7 +963,8 @@ static void finish_mark(bool rescan_roots) {
         gc.assist_at = gc.threshold < 256 * 1024 ? gc.threshold : 256 * 1024;
         if (gc.stats.bytes / 16 > gc.assist_at) gc.assist_at = gc.stats.bytes / 16;
         gc.poll_at = gc.assist_at < gc.threshold ? gc.assist_at : gc.threshold;
-        gc.sweep_page = gc.pages;
+        // A stopped mutator with every pre-existing object marked has nothing to reclaim.
+        gc.sweep_page = gc.mutator_stopped && !gc.unmarked_at_start ? NULL : gc.pages;
         gc.young = NULL;
         gc.nursery_objects = gc.nursery_edges = 0;
         gc.remembered = NULL;
@@ -1031,6 +1059,11 @@ void na_init(void) {
             value > SIZE_MAX / 4 / scale) na_fail("invalid NAVIARY_GC_THRESHOLD");
         gc.threshold = (size_t)value * scale;
     }
+    const char *first = getenv("NAVIARY_GC_FIRST");
+    if (!first || !*first) gc.first_collection = FIRST_AUTO;
+    else if (!strcmp(first, "minor")) gc.first_collection = FIRST_MINOR;
+    else if (!strcmp(first, "major")) gc.first_collection = FIRST_MAJOR;
+    else na_fail("invalid NAVIARY_GC_FIRST");
     gc.poll_at = gc.assist_at = gc.threshold;
     gc.major_target = gc.threshold * 4;
     gc.running = true;
@@ -1111,6 +1144,12 @@ void na_safepoint(void) {
     if (!handshake && phase == IDLE) {
         gc.poll_at = gc.threshold;
         if (gc.debt < gc.threshold) return;
+        if (gc.first_collection != FIRST_AUTO) {
+            bool major = gc.first_collection == FIRST_MAJOR;
+            gc.first_collection = FIRST_AUTO;
+            na_collect(major);
+            return;
+        }
     }
     if (!handshake && phase != IDLE && gc.debt < gc.assist_at) return;
     uint64_t start = clock_ns(CLOCK_MONOTONIC);
@@ -1149,14 +1188,14 @@ void na_safepoint(void) {
             gc.root_slots - gc.tenured_root_slots > 32768 ||
             gc.nursery_edges > 16384 || gc.nursery_objects > 16384 || gc.remembered_work > 16384) {
             path = "safepoint-major-start";
-            begin_major();
+            begin_collection(true, 0);
         } else {
             // Reserve time for the snapshot and operating-system scheduling.
-            minor = collect_minor(start + UINT64_C(150000));
+            minor = begin_collection(false, start + UINT64_C(150000));
             path = minor ? "safepoint-minor" : "minor-to-major";
             if (!minor) {
                 gc.stats.escalated_minor_cycles++;
-                begin_major();
+                begin_collection(true, 0);
             }
         }
     } else if (gc.phase == MARK && gc.handshake) {
@@ -1172,7 +1211,7 @@ void na_request_major(void) {
     uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
     pthread_mutex_lock(&gc.lock);
     bool idle = gc.phase == IDLE;
-    if (idle) begin_major();
+    if (idle) begin_collection(true, 0);
     record_pause(start, cpu_start, false, idle ? "request-major-start" : "request-already-active");
     pthread_mutex_unlock(&gc.lock);
 }
@@ -1213,8 +1252,7 @@ void na_collect(bool major) {
         if (started) break;
         uint64_t start = clock_ns(CLOCK_MONOTONIC);
         uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
-        if (major) begin_major();
-        else collect_minor(0);
+        begin_collection(major, 0);
         record_pause(start, cpu_start, !major, major ? "collect-major-start" : "collect-minor");
         started = true;
     }
@@ -1309,13 +1347,14 @@ void na_shutdown(void) {
     tokens.by_id = tokens.table = NULL;
     tokens.capacity = tokens.length = 0;
     if (gc.verbose) fprintf(stderr,
-        "Naviary GC: minor=%zu major=%zu peak_bytes=%zu live_bytes=%zu max_pause_us=%.1f max_minor_us=%.1f max_major_pause_us=%.1f max_heap_wait_us=%.1f max_pause_cpu_us=%.1f cpu_at_worst_pause_us=%.1f max_mark_start_us=%.3f max_mark_end_us=%.3f cpu_at_worst_mark_start_us=%.3f cpu_at_worst_mark_end_us=%.3f wall_at_max_pause_cpu_us=%.3f path_at_max_pause_cpu=%s\n",
+        "Naviary GC: minor=%zu major=%zu peak_bytes=%zu live_bytes=%zu max_pause_us=%.1f max_minor_us=%.1f max_major_pause_us=%.1f max_heap_wait_us=%.1f max_pause_cpu_us=%.1f cpu_at_worst_pause_us=%.1f max_mark_start_us=%.3f max_mark_end_us=%.3f cpu_at_worst_mark_start_us=%.3f cpu_at_worst_mark_end_us=%.3f wall_at_max_pause_cpu_us=%.3f path_at_max_pause_cpu=%s escalated_minor=%zu major_in_progress=%d\n",
         gc.stats.minor_cycles, gc.stats.major_cycles, gc.stats.peak_bytes, gc.stats.bytes,
         gc.stats.max_pause_ns / 1000., gc.stats.max_minor_ns / 1000., gc.stats.max_major_pause_ns / 1000., gc.stats.max_heap_wait_ns / 1000.,
         gc.stats.max_pause_cpu_ns / 1000., gc.stats.cpu_at_worst_pause_ns / 1000.,
         gc.stats.max_mark_start_ns / 1000., gc.stats.max_mark_end_ns / 1000.,
         gc.cpu_at_worst_mark_start_ns / 1000., gc.cpu_at_worst_mark_end_ns / 1000.,
-        gc.wall_at_max_pause_cpu_ns / 1000., gc.path_at_max_pause_cpu ? gc.path_at_max_pause_cpu : "none");
+        gc.wall_at_max_pause_cpu_ns / 1000., gc.path_at_max_pause_cpu ? gc.path_at_max_pause_cpu : "none",
+        gc.stats.escalated_minor_cycles, gc.phase != IDLE);
 }
 
 // Only the mutator starts a cycle; an idle worker cannot access the heap.
@@ -1705,7 +1744,7 @@ static uint64_t hash_key(NaValue key) {
 static Entry *probe(Entry *table, size_t capacity, uint64_t hash, NaValue key) {
     if (!capacity) return NULL;
     size_t index = hash & (capacity - 1);
-    while (table[index].hash && (table[index].hash != hash || !na_equal(table[index].key, key)))
+    while (table[index].hash && (table[index].hash != hash || !na_equal((NaValue){table[index].key_tag, table[index].key}, key)))
         index = (index + 1) & (capacity - 1);
     return &table[index];
 }
@@ -1723,7 +1762,7 @@ NaValue na_index(NaValue container, NaValue key) {
     NaObj *obj = container.as.p;
     if (obj->kind == MAP) {
         Entry *entry = probe(obj->data.entries, obj->capacity, hash_key(key), key);
-        return entry && entry->hash ? entry->value : na_nil();
+        return entry && entry->hash ? (NaValue){entry->value_tag, entry->value} : na_nil();
     }
     if (key.tag != NA_INT || key.as.i < 0 || key.as.i >= na_length(container).as.i)
         na_fail("index out of bounds");
@@ -1794,6 +1833,7 @@ NaValue na_set_index(NaValue container, NaValue key, NaValue value) {
     bool locked = lock_allocation();
     size_t index;
     if (obj->kind == MAP || obj->kind == SET) {
+        if ((uint64_t)key.tag > NA_REF || (uint64_t)value.tag > NA_REF) na_fail("invalid value tag");
         uint64_t hash = hash_key(key);
         Entry *entry = probe(obj->data.entries, obj->capacity, hash, key);
         if (!entry || (!entry->hash && obj->length + 1 > obj->capacity - obj->capacity / 4)) {
@@ -1802,7 +1842,7 @@ NaValue na_set_index(NaValue container, NaValue key, NaValue value) {
             if (!table) na_fail("out of memory");
             for (size_t i = 0; i < obj->capacity; i++) {
                 Entry e = obj->data.entries[i];
-                if (e.hash) *probe(table, cap, e.hash, e.key) = e;
+                if (e.hash) *probe(table, cap, e.hash, (NaValue){e.key_tag, e.key}) = e;
             }
             account(storage_size(cap - obj->capacity, sizeof(Entry), 0));
             free(obj->data.entries);
@@ -1828,7 +1868,7 @@ NaValue na_set_index(NaValue container, NaValue key, NaValue value) {
         if ((key.tag == NA_REF || value.tag == NA_REF) &&
                 !atomic_load_explicit(&obj->collection_has_refs, memory_order_relaxed))
             atomic_store_explicit(&obj->collection_has_refs, true, memory_order_relaxed);
-        *entry = (Entry){hash, key, value};
+        *entry = (Entry){.hash=hash, .key=key.as, .value=value.as, .key_tag=key.tag, .value_tag=value.tag};
         index = (size_t)(entry - obj->data.entries);
         write_barrier(obj, index, key);
     } else na_fail("value cannot be updated by index");
@@ -2682,7 +2722,7 @@ NaValue na_builtin(const char *name, const NaValue *args, size_t argc) {
         if (!strcmp(op, "require")) {
             NaObj *map = require_kind(a, MAP);
             Entry *entry = probe(map->data.entries, map->capacity, hash_key(b), b);
-            return entry && entry->hash ? na_result(true,entry->value) : io_error("map key not found");
+            return entry && entry->hash ? na_result(true,(NaValue){entry->value_tag, entry->value}) : io_error("map key not found");
         }
         if (!strcmp(op, "join")) {
             NaObj *list = require_kind(a, ARRAY), *separator = require_kind(b, STRING);
@@ -2714,7 +2754,11 @@ NaValue na_builtin(const char *name, const NaValue *args, size_t argc) {
         if (!strcmp(op, "min") || !strcmp(op, "max")) {
             if (a.tag == NA_INT && b.tag == NA_INT) return (op[1] == 'i' ?
                 a.as.i < b.as.i : a.as.i > b.as.i) ? a : b;
-            return na_float(op[1] == 'i' ? fmin(number(a), number(b)) : fmax(number(a), number(b)));
+            double x = number(a), y = number(b);
+            bool minimum = op[1] == 'i';
+            // libm implementations differ on the sign of equal zeros.
+            if (x == 0.0 && y == 0.0) return na_float((minimum ? signbit(x) : !signbit(x)) ? x : y);
+            return na_float(minimum ? fmin(x, y) : fmax(x, y));
         }
         if (!strcmp(op, "contains") && a.tag == NA_REF && (a.as.p->kind == MAP || a.as.p->kind == SET)) {
             Entry *entry = probe(a.as.p->data.entries, a.as.p->capacity, hash_key(b), b);

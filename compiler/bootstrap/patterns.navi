@@ -3,6 +3,7 @@ class Bird(name:string){}
 class Parrot(name:string,wings:int):Bird(name){}
 
 class Finch(name:string):Bird(name){}
+class Quiet(name:string):Bird(name){private let tags:string[]=["hidden"]}
 func choose(flag:bool)->Bird {match flag {true=>Finch("Pip"),false=>Parrot("Rio",2)}}
 
 func describe(value:Bird)->func()->string {
@@ -40,6 +41,18 @@ func main() {
     let log:int[]=[]
     print(match 3 {x if {log.append(1);false}=>0,x if {log.append(2);true}=>x*2,_=>0})
     print(log.sum())
+    for bird in [Finch("Pip") as Bird,Quiet("Jo")] {
+        let view:Notes=bird
+        let guards=0
+        const label=match view {
+            {tags:[],..} if {guards+=100;true} => "empty",
+            {tags,..} if {guards+=1;view={name:"new",tags:["new"]};false} => "unused",
+            {name,tags,..} => "{name}/{(tags??[]).length()}",
+            _ => "unmatched"
+        }
+        if label!=bird.name+"/0" || view.name!="new" || guards!=1 {panic("incorrect optional pattern projection")}
+        print(label)
+    }
     let v:int?=3
     if v==nil {return}
     print(match v {nil=>0,n=>n??7})

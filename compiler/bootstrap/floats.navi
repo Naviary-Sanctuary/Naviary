@@ -88,6 +88,15 @@ func main() {
     print(infinity > ceiling)
     const nan = 0.0 / 0.0
     print(nan != nan)
+    const positive:f32 = 0.0
+    const negativeZero:f32 = -0.0
+    if copysign(1,min(positive,negativeZero)) != -1 || copysign(1,min(negativeZero,positive)) != -1 ||
+        copysign(1,max(positive,negativeZero)) != 1 || copysign(1,max(negativeZero,positive)) != 1 {
+        panic("signed zero min/max")
+    }
+    if min(nan,3.0) != 3.0 || min(3.0,nan) != 3.0 || max(nan,3.0) != 3.0 || max(3.0,nan) != 3.0 {
+        panic("NaN min/max")
+    }
     print(!(nan < 1))
     print(5e-324 > 0.0)
     print(2e-324 == 0.0)

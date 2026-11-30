@@ -2517,9 +2517,14 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
                 if j==row.length() {panic("unknown pattern field "+name)}
                 domain=row[j+1]
                 field="na_index("+subject+",na_string(\""+name+"\",sizeof(\""+name+"\")-1))"
-                for c in classes {
-                    const member=find(fields,fields.length(),c[0]+"."+name)
-                    if member.length()>0 && member[4]=="public" {field="(na_class_of("+subject+")==&type_"+c[0]+"?na_field("+subject+","+member[2]+"):"+field+")"}
+                if classes.length()>0 && p.parts[i].kind!="any" {
+                    const identity="pattern_class"+toString(nextSlot[0])
+                    writeInstruction("const NaType *"+identity+"=na_class_of("+subject+");")
+                    field="("+identity+"?na_nil():"+field+")"
+                    for c in classes {
+                        const member=find(fields,fields.length(),c[0]+"."+name)
+                        if member.length()>0 && member[4]=="public" {field="("+identity+"==&type_"+c[0]+"?na_field("+subject+","+member[2]+"):"+field+")"}
+                    }
                 }
             }
         }
