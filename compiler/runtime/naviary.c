@@ -88,6 +88,7 @@ struct TaskFiber {
     const void *stack_bottom;
     size_t usable_size;
 #endif
+    size_t handle_index;
 };
 static struct {
     TaskFiber main, *active, *all, *first, *last, *retired;
@@ -95,6 +96,8 @@ static struct {
 #ifdef NAVIARY_ASAN_FIBERS
     TaskFiber *switched_from;
 #endif
+    size_t count, capacity, started;
+    uintptr_t *handles;
 } tasks;
 static void transfer_task(bool finished);
 typedef struct { uint64_t hash; NaPayload key, value; uint8_t key_tag, value_tag; } Entry;
@@ -170,6 +173,7 @@ static struct {
         uint64_t wall_ns, cpu_ns, before_major_ns, before_major_cpu_ns;
     } slowest_escalation;
     NaStats stats;
+    size_t snapshot_task_count;
 } gc = { .lock = PTHREAD_MUTEX_INITIALIZER, .allocation = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER };
 
 static _Noreturn void na_fail(const char *reason) {
@@ -697,8 +701,10 @@ static void mark_frames(NaFrame *frames, NaLocalFrame *locals, bool minor, bool 
 
 static void mark_roots(bool minor, bool snapshot) {
     if (!minor && !gc.unmarked_at_start) return;
-    if (snapshot && gc.root_slots > gc.snapshot_capacity) {
-        size_t capacity = storage_size(gc.root_slots, 1, gc.root_slots / 2);
+    bool pending = tasks.count > 256 && !tasks.started;
+    size_t slots = snapshot && pending ? storage_size(tasks.count, 1, gc.root_slots) : gc.root_slots;
+    if (snapshot && slots > gc.snapshot_capacity) {
+        size_t capacity = storage_size(slots, 1, slots / 2);
         uintptr_t *buffer = realloc(gc.snapshot, storage_size(capacity, sizeof *buffer, 0));
         if (!buffer) na_fail("out of memory");
         gc.snapshot = buffer;
@@ -709,6 +715,26 @@ static void mark_roots(bool minor, bool snapshot) {
     mark_frames(gc.frames, gc.locals, minor, snapshot, offset);
     if (!tasks.active) return;
     if (tasks.active != &tasks.main) mark_frames(tasks.main.frames, tasks.main.locals, minor, snapshot, offset);
+    if (!minor && gc.snapshot_task_count) {
+        // Handles present at the initial snapshot are queued there. Later handles are born in this mark.
+        // A task that starts or suspends after the snapshot can still supply additional frame roots.
+        if (tasks.started) {
+            for (TaskFiber *fiber = tasks.all; fiber; fiber = fiber->next)
+                if (fiber != tasks.active && fiber->frames) mark_frames(fiber->frames, fiber->locals, false, false, offset);
+        }
+        return;
+    }
+    if (!minor && pending) {
+        if (snapshot) {
+            memcpy(gc.snapshot + *offset, tasks.handles, tasks.count * sizeof *tasks.handles);
+            *offset += tasks.count;
+            gc.snapshot_task_count = tasks.count;
+        } else {
+            for (size_t i = 0; i < tasks.count; i++)
+                shade((NaValue){NA_REF, {.p = (NaObj *)tasks.handles[i]}}, false);
+        }
+        return;
+    }
     for (TaskFiber *fiber = tasks.all; fiber; fiber = fiber->next) {
         shade(fiber->handle, minor);
         if (fiber != tasks.active) mark_frames(fiber->frames, fiber->locals, minor, snapshot, offset);
@@ -960,11 +986,12 @@ static bool begin_collection(bool major, uint64_t deadline) {
     gc.debt = 0;
     // A blocking caller keeps its frames alive and immutable until the worker finishes.
     // For small heaps, shading all reachable objects directly can finish before a large copy.
-    gc.traced_snapshot_count = 0;
+    gc.traced_snapshot_count = gc.snapshot_task_count = 0;
     gc.snapshot_gap_begin = gc.snapshot_gap_end = 0;
-    if (gc.mutator_stopped && gc.root_slots > 256) gc.frozen_roots_pending = true;
-    else mark_roots(false, gc.root_slots > 256 && gc.unmarked_at_start > 64);
-    gc.traced_snapshot_count = gc.snapshot_count;
+    bool many_roots = gc.root_slots > 256 || (tasks.count > 256 && !tasks.started);
+    if (gc.mutator_stopped && many_roots) gc.frozen_roots_pending = true;
+    else mark_roots(false, many_roots && gc.unmarked_at_start > 64);
+    gc.traced_snapshot_count = gc.snapshot_count - gc.snapshot_task_count;
     pthread_cond_signal(&gc.changed);
     uint64_t ns = clock_ns(CLOCK_MONOTONIC) - start;
     if (ns > gc.stats.max_mark_start_ns) {
@@ -1226,7 +1253,7 @@ void na_safepoint(void) {
     if (gc.phase == IDLE && gc.debt >= gc.threshold) {
         // A long interval without a safepoint or a large live pointer array can overwhelm a minor pause.
         if (gc.major_debt >= gc.major_target || gc.debt > gc.threshold * 2 ||
-            gc.root_slots - gc.tenured_root_slots > 32768 ||
+            (tasks.count > 32768 || gc.root_slots - gc.tenured_root_slots > 32768 - tasks.count) ||
             gc.nursery_edges > 16384 || gc.nursery_objects > 16384 || gc.remembered_work > 16384) {
             path = "safepoint-major-start";
             begin_collection(true, 0);
@@ -1273,7 +1300,7 @@ void na_collect(bool major) {
     gc.mutator_stopped = true;
     bool rescan_roots = gc.phase == MARK;
     // An earlier asynchronous cycle still needs the roots as they stand at this call.
-    if (rescan_roots && gc.root_slots > 256) {
+    if (rescan_roots && (gc.root_slots > 256 || (tasks.count > 256 && !tasks.started))) {
         gc.frozen_roots_pending = true;
         gc.handshake = false;
         pthread_cond_signal(&gc.changed);
@@ -1358,6 +1385,7 @@ void na_shutdown(void) {
 #endif
         free(f);
     }
+    free(tasks.handles);
     memset(&tasks,0,sizeof tasks);
     for (size_t i = 0; i < 128; i++) pthread_mutex_destroy(&gc.edges[i]);
     while (gc.pages) {
@@ -1375,7 +1403,7 @@ void na_shutdown(void) {
     gc.locals = NULL;
     free(gc.snapshot);
     gc.snapshot = NULL;
-    gc.root_slots = gc.tenured_root_slots = gc.snapshot_count = gc.snapshot_capacity = 0;
+    gc.root_slots = gc.tenured_root_slots = gc.snapshot_count = gc.snapshot_capacity = gc.snapshot_task_count = 0;
     gc.gray = gc.gray_tail = NULL;
     gc.remembered = NULL;
     gc.running = false;
@@ -2256,6 +2284,26 @@ NaValue na_spawn(NaValue thunk) {
     fiber->prev = &tasks.all;
     if (tasks.all) tasks.all->prev = &fiber->next;
     tasks.all = fiber;
+    if (tasks.handles || tasks.count == 256) {
+        if (tasks.count == tasks.capacity || !tasks.handles) {
+            size_t capacity=storage_size(tasks.count,2,0);
+            bool initialize=tasks.handles==NULL;
+            uintptr_t *handles=realloc(tasks.handles,storage_size(capacity,sizeof *handles,0));
+            if (!handles) na_fail("out of memory creating task");
+            if (initialize) {
+                size_t i=0;
+                for (TaskFiber *f=fiber->next;f;f=f->next) {
+                    f->handle_index=i;
+                    handles[i++]=(uintptr_t)f->handle.as.p;
+                }
+            }
+            tasks.handles=handles;
+            tasks.capacity=capacity;
+        }
+        fiber->handle_index=tasks.count;
+        tasks.handles[tasks.count]=(uintptr_t)handle.as.p;
+    }
+    tasks.count++;
     enqueue_task(fiber);
     return fiber->handle;
 }
@@ -2295,6 +2343,18 @@ static void task_entry(void) {
         self->waiters=next->next_waiter;
         enqueue_task(next);
     }
+    tasks.started--;
+    tasks.count--;
+    if (tasks.handles && self->handle_index < tasks.count) {
+        uintptr_t moved=tasks.handles[tasks.count];
+        ((NaObj *)moved)->task->handle_index=self->handle_index;
+        tasks.handles[self->handle_index]=moved;
+    }
+    if (tasks.handles && !tasks.count) {
+        free(tasks.handles);
+        tasks.handles=NULL;
+        tasks.capacity=0;
+    }
     *self->prev=self->next;
     if (self->next) self->next->prev=self->prev;
     transfer_task(true);
@@ -2322,6 +2382,7 @@ static void transfer_task(bool finished) {
     }
 #endif
     if (to != &tasks.main && !to->stack) {
+        tasks.started++;
 #ifdef _WIN32
         to->stack=CreateFiberEx(0,1024*1024,FIBER_FLAG_FLOAT_SWITCH,task_entry,NULL);
         if (!to->stack) na_fail("cannot allocate task fiber");

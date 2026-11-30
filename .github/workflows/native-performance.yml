@@ -251,3 +251,14 @@ jobs:
           for pass in 1 2 3; do
             "$NAVIARY_PYTHON" compiler/benches/graph/diagnose.py "$graph" | sed "s/^/PHASE $pass /"
           done
+
+      - name: Measure marking with 32768 queued tasks
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          program=build/native-qualification/pending-tasks
+          if [[ "$RUNNER_OS" == Windows ]]; then program+=.exe; fi
+          "${CLANG:-clang}" -std=c11 -O2 -pthread compiler/runtime/test_epoch.c -lm -o "$program"
+          for pass in 1 2 3; do
+            NAVIARY_GC_VERBOSE=1 "$program" pending-tasks 2>&1 | sed "s/^/PENDING $pass /"
+          done

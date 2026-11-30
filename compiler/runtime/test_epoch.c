@@ -2,7 +2,67 @@
 #include "naviary.c"
 #include <assert.h>
 
-int main(void) {
+static size_t pending_runs;
+
+static NaValue pending_task(NaValue self, const NaValue *args) {
+    (void)args;
+    pending_runs++;
+    return na_field(self, 0);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "pending-tasks")) {
+        const size_t count = 32768;
+        static const NaMethod entry = pending_task;
+        na_init();
+        na_gc_threshold(SIZE_MAX / 8);
+        NaValue root = na_nil(), last = na_nil(), value = na_int(17);
+        NaFrame frame;
+        na_enter(&frame, &root, 1, NULL);
+        root = na_closure(&entry, &value, 1);
+        for (size_t i = 0; i < count; i++) last = na_spawn(root);
+        root = na_nil(); // The scheduler now owns every handle and the shared thunk.
+        (void)na_object(NULL, 0, 0); // Keep one unreachable object for the final root scan.
+        NaStats before = na_stats();
+        assert(before.objects == count + 2 && before.major_cycles == 0 && before.minor_cycles == 0);
+
+        uint64_t wall = clock_ns(CLOCK_MONOTONIC), cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+        na_request_major();
+        uint64_t request_cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu;
+        uint64_t request_wall = clock_ns(CLOCK_MONOTONIC) - wall;
+        pthread_mutex_lock(&gc.lock);
+        while (gc.phase == MARK && !gc.handshake) pthread_cond_wait(&gc.changed, &gc.lock);
+        assert(gc.phase == MARK && gc.handshake && gc.unmarked_at_start == 1 && !pending_runs);
+        pthread_mutex_unlock(&gc.lock);
+
+        wall = clock_ns(CLOCK_MONOTONIC);
+        cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
+        na_safepoint();
+        uint64_t finish_cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu;
+        uint64_t finish_wall = clock_ns(CLOCK_MONOTONIC) - wall;
+        pthread_mutex_lock(&gc.lock);
+        assert(gc.phase != MARK);
+        while (gc.phase != IDLE) pthread_cond_wait(&gc.changed, &gc.lock);
+        pthread_mutex_unlock(&gc.lock);
+        NaStats after = na_stats();
+        assert(after.major_cycles == 1 && after.minor_cycles == 0 && after.objects == count + 1);
+        assert(after.collected == before.collected + 1 && !pending_runs);
+        root = last;
+        NaValue result = na_await(root);
+        assert(result.tag == NA_INT && result.as.i == 17 && pending_runs == count);
+        na_leave(&frame);
+        na_collect(true);
+        NaStats final = na_stats();
+        assert(final.objects == 0 && final.bytes == 0);
+        printf("pending_tasks=%zu request_wall_ns=%" PRIu64 " request_cpu_ns=%" PRIu64
+               " finish_wall_ns=%" PRIu64 " finish_cpu_ns=%" PRIu64
+               " first_major=%zu reclaimed=%zu ran=%zu final_objects=%zu final_bytes=%zu\n",
+               count, request_wall, request_cpu, finish_wall, finish_cpu, after.major_cycles,
+               after.collected - before.collected, pending_runs, final.objects, final.bytes);
+        na_shutdown();
+        return 0;
+    }
+    if (argc != 1) return 2;
     na_init();
     NaValue table = na_array(NULL, 8193);
     NaLocalFrame caller, callee;

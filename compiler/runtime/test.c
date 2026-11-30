@@ -124,6 +124,32 @@ int main(int argc, char **argv) {
     na_collect(true);
     assert(na_stats().bytes == 0);
     const NaMethod vtable[] = {first_field};
+    // The scheduler is the only root for these handles until the collection finishes.
+    NaValue pending[513];
+    for (unsigned batch = 0; batch < 2; batch++) {
+        size_t count = batch ? 513 : 257;
+        for (size_t i = 0; i < count; i++) {
+            NaValue box = na_object(NULL, 0, 1);
+            na_set_field(box, 0, na_int((int64_t)i));
+            pending[i] = na_spawn(na_closure(vtable, &box, 1));
+        }
+        if (!batch) na_request_major();
+        na_collect(false);
+        if (!batch) assert(na_stats().objects == 3 * count);
+
+        // Complete the original queue and populate its replacement within the same mark.
+        if (!batch) na_request_major();
+        NaFrame awaiting;
+        na_enter(&awaiting, pending, count, NULL);
+        for (size_t i = 0; i < count; i++) {
+            NaValue result = na_field(na_await(pending[i]), 0);
+            assert(result.tag == NA_INT && result.as.i == (int64_t)i);
+        }
+        na_leave(&awaiting);
+    }
+    na_collect(true);
+    assert(na_stats().objects == 0 && na_stats().bytes == 0);
+
     root[0] = na_object(vtable, 1, 2);
     root[65] = na_string("앵무새", 9);
     root[66] = na_string("ignored by stack map", 20);
