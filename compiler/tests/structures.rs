@@ -218,16 +218,23 @@ interface View<T>:I {}
 class Box<T>(v:T):View<T> {}
 class Sub<U>(v:U[],id:int):Box<U[]>(v) {}
 class Private<T>() : I {private let v:int=1}
-func shape<T>(b:I)->bool {b is {v:T}}
+type TextField={v?:string}
+func shape<T>(b:I)->bool {print(b is {v:T?}); b is {v:T}}
 func need<T>(b:I)->bool {b is T}
 func build<T>(v:T)->{id:int} { return {id:1,v:v} }
 func main(){
   let b:I=Box(3)
-  print(shape<int>(b));print(shape<string>(b));print(need<{v:int?}>(b))
+  print(shape<int>(b));print(shape<string>(b));print(need<{v:int?}>(b));print(b is {v:string?})
   let d:I=Sub([2],3);print(d is {v:int[],id:int});print(d is {v:string[]})
   let r=build("bird"); print(r is {v:string}); print((r as {v:string}).v);print(r is {v:int});print(r is {absent?:string})
   let nested:I=Box(Box(1));print(nested is {v:{v:int}});print(nested is {v:View<int>});print(nested is {v:{v:string}})
   let secret:I=Private<string>();print(secret is {v:int})
+  let calls=0
+  let subjects:I[]=[b,Box("bird"),secret]
+  for subject in subjects {
+    print(match subject {TextField{v} if {calls+=1;false}=>"wrong",TextField{v}=>v??"absent",_=>"skip"})
+  }
+  print(calls)
 }
 "#;
     fs::write(&path, source).unwrap();
@@ -244,19 +251,38 @@ func main(){
     );
     assert_eq!(
         run.stdout,
-        b"true\nfalse\ntrue\ntrue\nfalse\ntrue\nbird\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\n"
+        b"true\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nbird\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\nskip\nbird\nabsent\n2\n"
     );
-    fs::write(
-        &path,
-        source.replace("print(r is {v:int})", "print((r as {v:int}).v)"),
-    )
-    .unwrap();
-    let bad = Command::new(env!("CARGO_BIN_EXE_naviary"))
-        .arg("run")
-        .arg(&path)
-        .output()
+    for cast in [
+        "r as {v:int}",
+        "b as {v:string?}",
+        "b as {v:string?}?",
+        "{let view:TextField=b;view.v}",
+        "{let data:I[]=[b];let projected:TextField[]=[...data];projected[0].v}",
+        "{let view:TextField={};let result=if true {b} else {view};result.v}",
+        "{let value:Result<I,string>=Ok(b);let projected:Result<TextField,string>=value;projected}",
+    ] {
+        fs::write(
+            &path,
+            source.replace("print(r is {v:int})", &format!("print({cast})")),
+        )
         .unwrap();
+        let bad = Command::new(env!("CARGO_BIN_EXE_naviary"))
+            .arg("run")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            !bad.status.success()
+                && String::from_utf8_lossy(&bad.stderr).contains("invalid type cast"),
+            "{cast}"
+        );
+    }
+    fs::write(&path, source.replace(r#",_=>"skip""#, "")).unwrap();
     assert!(
-        !bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("invalid type cast")
+        compiler::modules::check(&path)
+            .err()
+            .unwrap()
+            .contains("non-exhaustive")
     );
 }

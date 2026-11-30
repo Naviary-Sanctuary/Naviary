@@ -1,0 +1,9 @@
+interface Resident {}
+class Counted(mut label:int?):Resident {}
+type Caption={label?:string}
+
+func main() {
+    const resident:Resident=Counted(nil)
+    const view:Caption=resident
+    print(view.label)
+}

@@ -1,3 +1,4 @@
+type OptionalNumberName={name?:int}
 interface Readable<T> {func read()->T}
 interface Labelled {func label()->string}
 interface Counted {func count()->int}
@@ -39,6 +40,9 @@ func main() {
     print((erased as Family<Chick>).resident.name)
     print(erased is {value:Chick[]})
     print(erased is {value:string[]})
+    const labelled:Labelled=young
+    if labelled is {name:int?} || !(labelled is {absent:string?}) {panic("incorrect optional structural field type")}
+    if match labelled {OptionalNumberName{name}=>true,_=>false} {panic("incorrect named structural pattern")}
     const projected=erased as {value:Chick[]}
     print(projected.value[0].name)
     print(match family {{value:[first]}=>first.name,_=>"none"})

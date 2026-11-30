@@ -1528,7 +1528,11 @@ NaValue na_field_length(NaValue self, size_t index) {
 NaValue na_typed_set_field(NaValue self, size_t index, NaValue value, bool traced) {
     if (self.tag != NA_REF) na_fail("unexpected value type");
     NaObj *obj = self.as.p;
-    if (traced && index < UINT16_MAX && obj->cached_field == index + 1) obj->cached_field = 0;
+    if (traced && index < UINT16_MAX && obj->cached_field == index + 1) {
+        if (value.tag == NA_REF && value.as.p->kind == STRING && value.as.p->capacity <= UINT32_MAX)
+            obj->cached_length = (uint32_t)value.as.p->capacity;
+        else obj->cached_field = 0;
+    }
     NaValue *slot = &((NaValue *)(obj + 1))[index];
     if (!traced && value.tag == NA_REF) na_fail("reference assigned to a scalar field");
     // Keep plain stores inline. Marking can race the marker even when a reference is removed.

@@ -473,7 +473,7 @@ impl Checker<'_> {
                 if site.types.is_empty() {
                     self.infer(parameter, &ty, generics, &mut vars, scope, true);
                 }
-                checks.push((slot, parameter, ty.clone()));
+                checks.push((i, slot, parameter, ty.clone()));
             }
             if spread {
                 variable_prefix = true;
@@ -486,12 +486,12 @@ impl Checker<'_> {
         }
         self.constraints(generics, &vars, scope)?;
         let mut widths = vec![None; params.len()];
-        for (slot, formal, actual) in checks {
+        for (i, slot, formal, actual) in checks {
             let formal = formal.substitute(&vars);
-            let dest = match &formal {
-                Type::Optional(t) => t.as_ref(),
-                t => t,
-            };
+            let mut dest = &formal;
+            while let Type::Optional(t) = dest {
+                dest = t;
+            }
             let src = match &actual {
                 Type::Optional(t) if matches!(formal, Type::Optional(_)) => t.as_ref(),
                 t => t,
@@ -503,6 +503,28 @@ impl Checker<'_> {
                 widths[slot] = Some(to);
             } else {
                 self.expect(&formal, &actual, scope)?;
+                let arg = &site.values[i].1;
+                let already = self
+                    .implicit_shapes
+                    .get(&(arg as *const _ as usize))
+                    .and_then(|ty| {
+                        if matches!(arg.kind, ExprKind::Spread(_)) {
+                            ty.items()
+                        } else {
+                            Some(ty)
+                        }
+                    });
+                if actual != formal
+                    && !actual.is("nil")
+                    && already != Some(&formal)
+                    && (matches!(dest, Type::Record(_) | Type::Tuple(_))
+                        || matches!(dest, Type::Named(n,_) if n=="Result"))
+                {
+                    self.spread_shapes
+                        .entry(site.call)
+                        .or_default()
+                        .push((i, slot, formal));
+                }
             }
         }
         if widths.iter().any(Option::is_some) {

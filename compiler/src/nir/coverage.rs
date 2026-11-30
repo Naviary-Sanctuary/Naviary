@@ -242,7 +242,7 @@ impl Checker<'_> {
                 let applicable = |named: &Option<Type>| {
                     named
                         .as_ref()
-                        .is_none_or(|n| self.accepts(n, ty, &Scope::default()))
+                        .is_none_or(|n| self.accepts(n, ty, &Scope::default(), false))
                 };
                 let mut fields = std::collections::BTreeSet::new();
                 for r in &rows {

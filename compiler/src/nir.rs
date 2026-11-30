@@ -12,6 +12,7 @@ use std::{cell::RefCell, rc::Rc};
 
 /// The syntax owns every expression referenced by these lowering tables.
 pub struct Program {
+    pub(crate) implicit_shapes: HashMap<usize, Type>,
     pub(crate) parameter_tests: HashSet<usize>,
     pub(crate) reified: HashMap<usize, Vec<Type>>,
     pub(crate) ancestors: HashMap<String, Vec<Type>>,
@@ -25,6 +26,7 @@ pub struct Program {
     pub(crate) boxed: HashSet<usize>,
     pub(crate) ast: Box<ast::Program>,
     pub(crate) types: HashMap<usize, Type>,
+    pub(crate) spread_shapes: HashMap<usize, Vec<(usize, usize, Type)>>,
     pub(crate) spread_widths: HashMap<usize, Vec<Option<Numeric>>>,
     pub(crate) intermediate_widths: HashMap<usize, Numeric>,
     pub(crate) patterns: HashMap<usize, Type>,
@@ -189,6 +191,7 @@ struct Arguments<'a> {
 #[derive(Default)]
 struct Checker<'a> {
     projected_input: Option<(usize, Option<Type>, Scope)>,
+    implicit_shapes: HashMap<usize, Type>,
     parameter_tests: HashSet<usize>,
     reified: HashMap<usize, Vec<Type>>,
     known_tests: HashSet<usize>,
@@ -205,6 +208,7 @@ struct Checker<'a> {
     declarations: Cow<'a, HashMap<&'a str, &'a Class>>,
     classes: Cow<'a, BTreeMap<String, Layout>>,
     types: HashMap<usize, Type>,
+    spread_shapes: HashMap<usize, Vec<(usize, usize, Type)>>,
     spread_widths: HashMap<usize, Vec<Option<Numeric>>>,
     intermediate_widths: HashMap<usize, Numeric>,
     calls: HashMap<usize, Call>,
@@ -530,6 +534,15 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
             .flatten()
             .for_each(|ty| *ty = inference.resolve(ty, true));
         checker
+            .spread_shapes
+            .values_mut()
+            .flatten()
+            .for_each(|(_, _, ty)| *ty = inference.resolve(ty, true));
+        checker
+            .implicit_shapes
+            .values_mut()
+            .for_each(|ty| *ty = inference.resolve(ty, true));
+        checker
             .types
             .values_mut()
             .for_each(|ty| *ty = inference.resolve(ty, true));
@@ -539,7 +552,10 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
             .flat_map(|c| c.captures.values_mut())
             .for_each(|(ty, _)| *ty = inference.resolve(ty, true));
     }
-    let runtime_shapes = !checker.record_targets.is_empty() || !checker.parameter_tests.is_empty();
+    let runtime_shapes = !checker.record_targets.is_empty()
+        || !checker.parameter_tests.is_empty()
+        || !checker.implicit_shapes.is_empty()
+        || !checker.spread_shapes.is_empty();
     let public_fields = if runtime_shapes {
         ast.classes
             .iter()
@@ -566,6 +582,7 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
         .map(|c| (c.name.clone(), checker.ancestors(&checker.class_type(c))))
         .collect();
     let Checker {
+        implicit_shapes,
         parameter_tests,
         reified,
         known_tests,
@@ -577,6 +594,7 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
         classes,
         patterns,
         types,
+        spread_shapes,
         spread_widths,
         intermediate_widths,
         calls,
@@ -584,6 +602,7 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
         ..
     } = checker;
     Ok(Program {
+        implicit_shapes,
         parameter_tests,
         reified,
         ancestors,
@@ -599,6 +618,7 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
         ast,
         patterns,
         types,
+        spread_shapes,
         spread_widths,
         intermediate_widths,
         calls,
@@ -798,15 +818,15 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn accepts(&self, to: &Type, from: &Type, scope: &Scope) -> bool {
+    fn accepts(&self, to: &Type, from: &Type, scope: &Scope, allow_unknown_fields: bool) -> bool {
         if to == from || from.is("$never") {
             return true;
         }
         match (to, from) {
-            (Type::Optional(inner), Type::Optional(value)) => self.accepts(inner, value, scope),
-            (Type::Optional(inner), _) => from.is("nil") || self.accepts(inner, from, scope),
+            (Type::Optional(inner), Type::Optional(value)) => self.accepts(inner, value, scope, allow_unknown_fields),
+            (Type::Optional(inner), _) => from.is("nil") || self.accepts(inner, from, scope, allow_unknown_fields),
             (Type::Named(n, ts), Type::Named(m, us)) if n == "Result" && n == m => {
-                ts.iter().zip(us).all(|(t, u)| self.accepts(t, u, scope))
+                ts.iter().zip(us).all(|(t, u)| self.accepts(t, u, scope, allow_unknown_fields))
             }
             (Type::Record(fields), _)
                 if matches!(from, Type::Record(_))
@@ -814,15 +834,21 @@ impl<'a> Checker<'a> {
             {
                 fields.iter().all(|(name, ty)| {
                     self.structural_field(from, name)
-                        .map_or(matches!(ty, Type::Optional(_)), |actual| {
-                            self.accepts(ty, &actual, scope)
-                        })
+                        .map_or_else(|| {
+                            matches!(ty, Type::Optional(_)) && (allow_unknown_fields || matches!(from,Type::Named(owner,_) if self.declarations.values()
+                                .filter(|class| !class.interface && !class.is_abstract)
+                                .all(|class| {
+                                    let actual=self.class_type(class);
+                                    !self.ancestors(&actual).iter().any(|base| matches!(base,Type::Named(n,_) if n==owner))
+                                        || self.structural_field(&actual,name).is_none_or(|field|self.accepts(ty,&field,scope,false))
+                                })))
+                        }, |actual| self.accepts(ty, &actual, scope, allow_unknown_fields))
                 })
             }
             (Type::Tuple(ts), Type::Tuple(us)) => {
                 ts.len() == us.len()
                     && ts.iter().zip(us).all(|((n, t), (m, u))| {
-                        (n.is_none() || n == m) && self.accepts(t, u, scope)
+                        (n.is_none() || n == m) && self.accepts(t, u, scope, allow_unknown_fields)
                     })
             }
             (_, Type::Named(n, args)) if args.is_empty() && scope.bounds.contains_key(n) => scope
@@ -844,7 +870,7 @@ impl<'a> Checker<'a> {
                 return self.expect(&a, &b, scope);
             }
         }
-        if self.accepts(to, from, scope) {
+        if self.accepts(to, from, scope, true) {
             Ok(())
         } else {
             Err(format!("expected {}, found {}", to.label(), from.label()))
@@ -1427,11 +1453,13 @@ impl<'a> Checker<'a> {
                             let mut check = journal.as_ref().unwrap().borrow_mut();
                             check.provisional = provisional;
                             for id in check.nodes.drain(nodes..) {
+                                self.implicit_shapes.remove(&id);
                                 self.parameter_tests.remove(&id);
                                 self.reified.remove(&id);
                                 self.known_tests.remove(&id);
                                 self.bound_methods.remove(&id);
                                 self.types.remove(&id);
+                                self.spread_shapes.remove(&id);
                                 self.spread_widths.remove(&id);
                                 self.intermediate_widths.remove(&id);
                                 self.calls.remove(&id);
@@ -1513,10 +1541,10 @@ impl<'a> Checker<'a> {
         if let (Some(left), Some(right)) = (a.numeric(), b.numeric()) {
             return Ok(if left.promotes(right) { left } else { right }.ty());
         }
-        if self.accepts(a, b, scope) {
+        if self.accepts(a, b, scope, true) {
             return Ok(a.clone());
         }
-        if self.accepts(b, a, scope) {
+        if self.accepts(b, a, scope, true) {
             return Ok(b.clone());
         }
         if let (Type::Optional(x), Type::Optional(y)) = (a, b) {
@@ -1558,14 +1586,14 @@ impl<'a> Checker<'a> {
                     .map(|(x, y)| self.common(x, y, scope))
                     .collect::<Checked<Vec<_>>>()?;
                 let ret = Type::Named(na.clone(), ts);
-                if self.accepts(&ret, a, scope) && self.accepts(&ret, b, scope) {
+                if self.accepts(&ret, a, scope, true) && self.accepts(&ret, b, scope, true) {
                     return Ok(ret);
                 }
             }
             if let Some(base) = self
                 .ancestors(a)
                 .into_iter()
-                .find(|parent| self.accepts(parent, b, scope))
+                .find(|parent| self.accepts(parent, b, scope, true))
             {
                 return Ok(base);
             }
@@ -1815,6 +1843,71 @@ impl<'a> Checker<'a> {
                 self.intermediate_widths.insert(id, width);
             }
             self.types.insert(id, ty.clone());
+            self.implicit_shapes.remove(&id);
+            // An inferred join converts each chosen value, just like an annotated binding.
+            let mut conversions = Vec::new();
+            match &e.kind {
+                ExprKind::If(_, yes, no) => {
+                    for block in [yes, no] {
+                        if let Some(Stmt::Expr(value)) = block.last() {
+                            conversions.push((value, ty.clone()));
+                        }
+                    }
+                }
+                ExprKind::Match(_, arms) => {
+                    conversions.extend(arms.iter().map(|arm| (&arm.value, ty.clone())))
+                }
+                ExprKind::Array(items) => {
+                    if let Some(item_type) = self.element(&ty) {
+                        conversions.extend(items.iter().map(|item| {
+                            (
+                                item,
+                                if matches!(item.kind, ExprKind::Spread(_)) {
+                                    ty.clone()
+                                } else {
+                                    item_type.clone()
+                                },
+                            )
+                        }));
+                    }
+                }
+                ExprKind::Binary(op, left, right) if op == "??" => {
+                    conversions.push((left.as_ref(), Type::Optional(Box::new(ty.clone()))));
+                    conversions.push((right.as_ref(), ty.clone()));
+                }
+                _ => {}
+            }
+            if let Some(target) = hint {
+                conversions.push((e, target.clone()));
+            }
+            for (value, target) in conversions {
+                let id = value as *const _ as usize;
+                let Some(actual) = self.types.get(&id) else {
+                    continue;
+                };
+                let (source, dest) = if matches!(value.kind, ExprKind::Spread(_)) {
+                    let (Some(from), Some(to)) = (self.element(actual), self.element(&target))
+                    else {
+                        continue;
+                    };
+                    (from, to)
+                } else {
+                    (actual, &target)
+                };
+                let mut inner = dest;
+                while let Type::Optional(t) = inner {
+                    inner = t;
+                }
+                if dest != source
+                    && !source.is("nil")
+                    && !source.is("$never")
+                    && (matches!(inner, Type::Record(_) | Type::Tuple(_))
+                        || matches!(inner,Type::Named(n,_) if n=="Result"))
+                    && self.accepts(dest, source, scope, true)
+                {
+                    self.implicit_shapes.insert(id, target);
+                }
+            }
             previous = Some(ty);
         }
         Ok(previous.unwrap())
@@ -2113,20 +2206,22 @@ impl<'a> Checker<'a> {
                 if src.is("void") {
                     return Err("a void expression has no runtime type".into());
                 }
-                let source = match &src {
-                    Type::Optional(t) => t.as_ref(),
-                    t => t,
-                };
-                let dest = match target {
-                    Type::Optional(t) => t.as_ref(),
-                    t => t,
-                };
+                let mut source = &src;
+                while let Type::Optional(t) = source {
+                    source = t;
+                }
+                let mut dest = target;
+                while let Type::Optional(t) = dest {
+                    dest = t;
+                }
                 let parameter = |t: &Type| matches!(t,Type::Named(n,ts) if ts.is_empty() && scope.bounds.contains_key(n));
                 let dynamic = parameter(source) || parameter(dest);
                 if dynamic {
                     self.parameter_tests.insert(e as *const _ as usize);
                 }
-                let known = self.accepts(dest, source, scope);
+                // A narrower static view can omit a public field with an incompatible type.
+                let known =
+                    !matches!(dest, Type::Record(_)) && self.accepts(dest, source, scope, true);
                 if known {
                     self.known_tests.insert(e as *const _ as usize);
                 } else {
@@ -2138,7 +2233,7 @@ impl<'a> Checker<'a> {
                 let applicable = dynamic
                     || structural
                     || known
-                    || self.accepts(source, dest, scope)
+                    || self.accepts(source, dest, scope, true)
                     || source.numeric().zip(dest.numeric()).is_some()
                     || (src.is("nil") && matches!(target, Type::Optional(_)))
                     || matches!((source,dest), (Type::Named(a,_),Type::Named(b,_)) if
@@ -2376,8 +2471,8 @@ impl<'a> Checker<'a> {
                     return Ok(Type::named("void"));
                 }
                 if let Some(ty) = hint
-                    && self.accepts(ty, &a, scope)
-                    && self.accepts(ty, &b, scope)
+                    && self.accepts(ty, &a, scope, true)
+                    && self.accepts(ty, &b, scope, true)
                 {
                     return Ok(ty.clone());
                 }
@@ -2580,8 +2675,8 @@ impl<'a> Checker<'a> {
             "==" | "!="
                 if !a.is("void")
                     && (numeric.is_some()
-                        || self.accepts(a, b, scope)
-                        || self.accepts(b, a, scope)) =>
+                        || self.accepts(a, b, scope, true)
+                        || self.accepts(b, a, scope, true)) =>
             {
                 Ok(Type::named("bool"))
             }
@@ -2614,6 +2709,7 @@ impl<'a> Checker<'a> {
         hint: Option<&Type>,
     ) -> Checked<Type> {
         let id = e as *const _ as usize;
+        self.spread_shapes.remove(&id);
         self.spread_widths.remove(&id);
         let site = Arguments {
             call: id,
@@ -3055,10 +3151,10 @@ impl<'a> Checker<'a> {
         for (p, &i) in params.iter().zip(&order) {
             let formal = p.ty.substitute(&vars);
             let mut actual = actual[i].take().unwrap();
-            let dest = match &formal {
-                Type::Optional(t) => t.as_ref(),
-                t => t,
-            };
+            let mut dest = &formal;
+            while let Type::Optional(t) = dest {
+                dest = t;
+            }
             let src = match &actual {
                 Type::Optional(t) if matches!(formal, Type::Optional(_)) => t.as_ref(),
                 t => t,
@@ -3080,6 +3176,14 @@ impl<'a> Checker<'a> {
                 self.types.insert(id, actual.clone());
             }
             self.expect(&formal, &actual, scope)?;
+            if formal != actual
+                && !actual.is("nil")
+                && (matches!(dest, Type::Record(_) | Type::Tuple(_))
+                    || matches!(dest,Type::Named(n, _) if n=="Result"))
+            {
+                self.implicit_shapes
+                    .insert(&args[i].1 as *const _ as usize, formal);
+            }
         }
         Ok((
             order,
@@ -3438,8 +3542,8 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if let Some(t) = hint
-                && self.accepts(t, &actual, scope)
-                && self.accepts(t, &result, scope)
+                && self.accepts(t, &actual, scope, true)
+                && self.accepts(t, &result, scope, true)
             {
                 result = t.clone();
                 continue;
@@ -3536,9 +3640,10 @@ impl<'a> Checker<'a> {
                 let target = named.as_ref().unwrap_or(base);
                 if named.is_some() {
                     self.validate_value(target, scope)?;
-                    if (matches!(target, Type::Record(_)) && !self.accepts(target, base, scope))
-                        || (!self.accepts(base, target, scope)
-                            && !self.accepts(target, base, scope))
+                    if (matches!(target, Type::Record(_))
+                        && !self.accepts(target, base, scope, true))
+                        || (!self.accepts(base, target, scope, true)
+                            && !self.accepts(target, base, scope, true))
                     {
                         return Err("unrelated record pattern type".into());
                     }
@@ -3547,6 +3652,9 @@ impl<'a> Checker<'a> {
                     && !matches!(target,Type::Named(n,_) if self.classes.contains_key(n))
                 {
                     return Err("record pattern requires a class or record".into());
+                }
+                if let Some(ty @ Type::Record(_)) = named {
+                    self.record_targets.insert(ty.clone());
                 }
                 let mut seen = HashSet::new();
                 for (name, p) in fields {

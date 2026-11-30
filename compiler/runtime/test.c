@@ -277,6 +277,9 @@ int main(int argc, char **argv) {
     na_set_field(root[0], 3, na_string("앵무새", 9));
     na_set_field(root[0], 1, na_string("🦜", 4));
     assert(na_field_length(root[0], 3).as.i == 3 && na_field_length(root[0], 1).as.i == 1);
+    root[2] = root[0];
+    na_set_field(root[2], 3, na_string("A🦜", 5));
+    assert(na_field_length(root[0], 3).as.i == 2 && na_field_length(root[0], 1).as.i == 1);
     na_set_field(root[0], 3, na_string("", 0));
     assert(na_field_length(root[0], 3).as.i == 0);
     na_set_field(root[0], 3, na_array(NULL, 0));

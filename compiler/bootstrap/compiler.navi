@@ -7,7 +7,7 @@ const packageGraph=PackageGraph()
 
 const files: string[][] = []
 // Scope and export rows hold the lookup key, target, kind, owner and local spelling.
-const scope: string[][] = []
+const scope: Map<string,string[]> = Map()
 const exports: string[][] = []
 const positions: int[] = []
 const owners: string[] = []
@@ -78,7 +78,7 @@ const classMembers: string[][][] = []
 const classSlots: string[][] = []
 const explicitSuper: int[] = [-1,-1]
 const checkingBase: bool[] = [false]
-const fields: string[][] = []
+const fields: Map<string,string[]> = Map()
 // Tuple rows hold their structural type spelling followed by alternating field labels and types.
 const tuples: string[][] = []
 // Each shape stores its canonical type, run-time ID, and sorted field name/type pairs.
@@ -427,7 +427,7 @@ func readType(initial: string, supplied: string[]) -> string {
         const variable=find(typeVariables[0],typeVariables[0].length(),t)
         if variable.length()>0 {t=variable[1]}
         else if checking[0] && (aliases.length() > 0 || find(numbers,numbers.length(),t).length() == 0 && !".bool.string.void.Range.Result.Task.Map.Set.".contains("."+t+".")) {
-            let symbol = find(scope,scope.length(),current[0]+"."+t)
+            let symbol = (scope[current[0]+"."+t] ?? emptyRow)
             if symbol.length() == 0 && t.contains(".") {
                 const parts = t.split(".")
                 let prefix = ""
@@ -435,7 +435,7 @@ func readType(initial: string, supplied: string[]) -> string {
                 while i < parts.length() && symbol.length() == 0 {
                     if i > 0 {prefix = prefix+"."}
                     prefix = prefix+parts[i]
-                    symbol = find(scope,scope.length(),current[0]+"."+prefix)
+                    symbol = (scope[current[0]+"."+prefix] ?? emptyRow)
                     i += 1
                 }
                 while i < parts.length() {
@@ -995,15 +995,15 @@ func declare(path: string) -> string {
                     }
                 }
             }
-            if find(scope, scope.length(), module + "." + name).length() > 0 {panic("duplicate declaration " + name)}
+            if scope.contains(module + "." + name) {panic("duplicate declaration " + name)}
             let entry: string[] = [module + "." + name, symbol, kind, module, name]
-            scope.append(entry)
+            scope[entry[0]]=entry
             if published {exports.append(entry)}
         }
         take(";")
     }
-    if path == "" && find(scope,scope.length(),module+".main").length() == 0 {
-        scope.append([module+".main","main","item",module,"main"])
+    if path == "" && !scope.contains(module+".main") {
+        scope[module+".main"]=[module+".main","main","item",module,"main"]
     }
     const passes = ["private", "public", "local"]
     let phase = 0
@@ -1038,7 +1038,7 @@ func declare(path: string) -> string {
                 if dependency && j==2 {stemName="lib"}
                 else if j==2 || dependency && j==3 {stemName=request[j]}
                 else {stemName+="/"+request[j]}
-                if published && end == 3 {symbol = find(scope, scope.length(), module + "." + full)}
+                if published && end == 3 {symbol = (scope[module + "." + full] ?? emptyRow)}
                 if request[0] == "local" && symbol.length() == 0 {panic("cannot export unknown declaration " + full)}
                 if symbol.length() > 0 {consumed = j + 1}
                 else if request[2] != "std" {
@@ -1091,10 +1091,10 @@ func declare(path: string) -> string {
             while j < bindings.length() {
                 const b = bindings[j]
                 const key = module + "." + b[0]
-                const old = find(scope, scope.length(), key)
+                const old = (scope[key] ?? emptyRow)
                 if old.length() > 0 && (old[1] != b[1] || old[2] != b[2]) {panic("conflicting declarations or imports for " + b[0])}
                 let entry: string[] = [key, b[1], b[2], module, b[0]]
-                if old.length() == 0 {scope.append(entry)}
+                if old.length() == 0 {scope[entry[0]]=entry}
                 if published && j < count && find(exports, exports.length(), key).length() == 0 {exports.append(entry)}
                 j = j + 1
             }
@@ -1168,7 +1168,7 @@ func compatible(expected: string, actual: string, mode: string) -> string {
                         }
                     } else {
                         const owner=nominalViews[actual] ?? [actual]
-                        const field=find(fields,fields.length(),owner[0]+"."+shape[i])
+                        const field=(fields[owner[0]+"."+shape[i]] ?? emptyRow)
                         if field.length()>0 && field[4]=="public" {compatible(shape[i+1],readType("$field",[field[1],actual]),"infer")}
                     }
                     i+=2
@@ -1329,7 +1329,7 @@ func compatible(expected: string, actual: string, mode: string) -> string {
             let payloadMode = "payload"
             if common {payloadMode = "payload join"}
             if mode == "$discard" || mode == "payload discard" {payloadMode = "payload discard"}
-            if mode == "$accept" {payloadMode = "$accept"}
+            if mode == "$accept" || mode == "$certain" {payloadMode = mode}
             const ok = compatible(typePart(expected,"Ok"),typePart(actual,"Ok"),payloadMode)
             const err = compatible(typePart(expected,"Error"),typePart(actual,"Error"),payloadMode)
             if ok == "$discard" || err == "$discard" {return "$discard"}
@@ -1361,11 +1361,29 @@ func compatible(expected: string, actual: string, mode: string) -> string {
                         while j < values.length() && values[j] != needs[i] {j += 2}
                         if j < values.length() {member = values[j+1]}
                     } else {
-                        const field = find(fields,fields.length(),owner[0]+"."+needs[i])
+                        const field = (fields[owner[0]+"."+needs[i]] ?? emptyRow)
                         if field.length() > 0 && field[4] == "public" {member=readType("$field",[field[1],offered])}
                     }
-                    if member == "" {fits = ty.at(ty.length()-1) == "?"}
-                    else {fits = compatible(ty,member,"$accept") != "$discard"}
+                    if member == "" {
+                        fits=ty.at(ty.length()-1)=="?"
+                        if fits && mode=="$certain" {
+                            // Record views may hide extra keys. A nominal hierarchy has known public declarations.
+                            fits=values.length()==0
+                            if fits {
+                                for candidate in classes {
+                                    const id=classIndices[candidate[0]] ?? -1
+                                    if candidate[5]!="concrete" || !classAncestors[id].contains(owner[0]) {continue}
+                                    const field=fields[candidate[0]+"."+needs[i]] ?? emptyRow
+                                    if field.length()>0 && field[4]=="public" && compatible(ty,field[1],mode)=="$discard" {fits=false;break}
+                                }
+                            }
+                        }
+                    }
+                    else {
+                        let check="$accept"
+                        if mode=="$certain" {check=mode}
+                        fits=compatible(ty,member,check)!="$discard"
+                    }
                     i += 2
                 }
                 if fits {return wanted}
@@ -1391,7 +1409,7 @@ func compatible(expected: string, actual: string, mode: string) -> string {
                     if common {label = ""}
                 }
                 let fieldMode = mode
-                if !common && mode != "$discard" && mode != "$accept" {fieldMode = "$tuple"}
+                if !common && mode != "$discard" && mode != "$accept" && mode != "$certain" {fieldMode = "$tuple"}
                 const ty = compatible(left[i+1],right[i+1],fieldMode)
                 if ty == "$discard" {return ty}
                 if i != 1 {shape += ","}
@@ -1415,11 +1433,11 @@ func compatible(expected: string, actual: string, mode: string) -> string {
         if expected == "$number" || expected == "$integer" && actual != "f32" && actual != "float" {return actual}
         const to = find(numbers,numbers.length(),expected)
         if to.length() > 0 {
-            if mode != "$tuple" && mode != "$accept" && to[1] >= from[1] {return expected}
+            if mode != "$tuple" && mode != "$accept" && mode != "$certain" && to[1] >= from[1] {return expected}
             if common || mode == "$discard" {return actual}
         }
     }
-    if mode == "$accept" {return "$discard"}
+    if mode == "$accept" || mode=="$certain" {return "$discard"}
     if tryingOverload[0] && mode != "$discard" {mismatch[0]=true; return expected}
     if mode == "$discard" || mode == "payload discard" {return "$discard"}
     let want=expected
@@ -1719,7 +1737,7 @@ func call(name: string, spelling: string, receiver: string, slot: string, mut ex
                                 if hint.contains("$p") {continue}
                             }
                             if hint.contains("$p") {
-                                const fn=find(scope,scope.length(),current[0]+"."+peek())
+                                const fn=(scope[current[0]+"."+peek()] ?? emptyRow)
                                 if fn.length()>0 && genericFunctions.contains(fn[1]) && arg[3]==arg[2]+1 {
                                     const formal=find(callableTypes,callableTypes.length(),hint)
                                     if formal.length()<5 {continue}
@@ -1880,6 +1898,7 @@ func call(name: string, spelling: string, receiver: string, slot: string, mut ex
             if variadic {itemType=typePart(target[count*2+2],"")}
             if spreadCount>0 || variadic {packed=temporary("na_array(NULL,0)","[]")[1]}
             const widths:string[]=[]
+            const projections:Map<int,string>=Map()
             if spreadCount>0 {
                 let j=0
                 while j<count {widths.append("");j+=1}
@@ -1930,6 +1949,9 @@ func call(name: string, spelling: string, receiver: string, slot: string, mut ex
                     if slot=="$invoke" && !variadic && spreadCount==0 && ty.contains("$L") {mode="$tuple"}
                     compatible(ty,actual,mode)
                     if spreadCount>0 && ty!=actual {
+                        if ty.contains("\{") && compatible(ty,actual,"$certain")=="$discard" {
+                            parameterTests[0]=true;projections[j]=readType("$token",[ty])
+                        }
                         if ty.at(ty.length()-1)=="?" {ty=typePart(ty+"]","")}
                         let from=actual
                         if from.at(from.length()-1)=="?" {from=typePart(from+"]","")}
@@ -1955,12 +1977,20 @@ func call(name: string, spelling: string, receiver: string, slot: string, mut ex
                 while i<fixed {
                     let item="na_index("+packed+",na_int("+toString(i)+"))"
                     if widths[i]!="" {item="na_number_cast("+item+","+widths[i]+")"}
+                    if projections.contains(i) {
+                        const term=projections[i] ?? ""
+                        item="na_parameter_cast("+item+","+term+","+term+",false)"
+                    }
                     order[i]=args.length()
                     args.append(temporary(item,target[i*2+4])[1])
                     i+=1
                 }
                 if variadic && widths[fixed]!="" {
                     writeInstruction("for(int64_t j=0,end=na_length("+tail+").as.i;j<end;++j)\{if(!(j%64)) na_safepoint();NaValue i=na_int(j);na_set_index("+tail+",i,na_number_cast(na_index("+tail+",i),"+widths[fixed]+"));\}")
+                }
+                if variadic && projections.contains(fixed) {
+                    const term=projections[fixed] ?? ""
+                    writeInstruction("for(int64_t j=0,end=na_length("+tail+").as.i;j<end;++j)\{if(!(j%64))na_safepoint();na_parameter_cast(na_index("+tail+",na_int(j)),"+term+","+term+",false);\}")
                 }
                 packed=tail
             }
@@ -2278,7 +2308,7 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
         while i<path.length() && symbol.length()==0 {
             if i>0 {prefix+="."}
             prefix+=path[i];i+=1
-            symbol=find(scope,scope.length(),current[0]+"."+prefix)
+            symbol=(scope[current[0]+"."+prefix] ?? emptyRow)
         }
         while i<path.length() && symbol.length()>0 && symbol[2]=="module" {
             symbol=find(exports,exports.length(),symbol[1]+"."+path[i]);i+=1
@@ -2468,7 +2498,7 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
         row=find(records,records.length(),target)
         if row.length()==0 && !classIndices.contains(targetView[0]) {panic("record pattern requires a class or record")}
         test=subject+".tag==NA_REF"
-        if p.name!="" && targetView.length()>1 {
+        if p.name!="" && (targetView.length()>1 || row.length()>0 && compatible(target,base,"$certain")=="$discard") {
             parameterTests[0]=true
             test="na_parameter_cast("+subject+","+readType("$token",[ty])+","+readType("$token",[target])+",true).as.i"
         } else if p.name!="" && classIndices.contains(target) {
@@ -2486,7 +2516,7 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
         let domain=""
         if kind=="variant" {
             if enumTypes.contains(enumOwner) {
-                const payload=find(fields,fields.length(),target+".$payload")
+                const payload=(fields[target+".$payload"] ?? emptyRow)
                 field="na_field("+subject+","+payload[2]+")"
                 const env=[payload[1]]
                 const vars=classVariables[target] ?? noBindings
@@ -2507,7 +2537,7 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
         } else {
             const name=p.labels[i]
             if classIndices.contains(targetView[0]) {
-                const member=find(fields,fields.length(),targetView[0]+"."+name)
+                const member=(fields[targetView[0]+"."+name] ?? emptyRow)
                 if member.length()==0 || member[4]!="public" {panic("unknown pattern field "+name)}
                 field="na_field("+subject+","+member[2]+")"
                 domain=readType("$field",[member[1],target])
@@ -2522,7 +2552,7 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
                     writeInstruction("const NaType *"+identity+"=na_class_of("+subject+");")
                     field="("+identity+"?na_nil():"+field+")"
                     for c in classes {
-                        const member=find(fields,fields.length(),c[0]+"."+name)
+                        const member=(fields[c[0]+"."+name] ?? emptyRow)
                         if member.length()>0 && member[4]=="public" {field="("+identity+"==&type_"+c[0]+"?na_field("+subject+","+member[2]+"):"+field+")"}
                     }
                 }
@@ -2531,6 +2561,11 @@ func matchTest(p:MatchPattern,ty:string,subject:string,bindings:string[][])->str
         p.domains.append(domain)
         if p.parts[i].kind!="any" {
             const part=temporary(field,domain)
+            if row.length()>0 && kind=="record" && (domain.contains("\{") || domain.contains("$p")) {
+                parameterTests[0]=true
+                const term=readType("$token",[domain])
+                writeInstruction(part[1]+"=na_parameter_cast("+part[1]+","+term+","+term+",false);")
+            }
             const matches=matchTest(p.parts[i],domain,part[1],bindings)
             writeInstruction(passed+"=na_bool("+matches+");")
         }
@@ -2627,7 +2662,7 @@ func matchCovered(types:string[],input:MatchPattern[][])->bool {
         let available=false
         for row in rows {
             const p=row[0]
-            if p.kind=="record" && (p.name=="" || compatible(p.name,ty,"$accept")!="$discard") {
+            if p.kind=="record" && (p.name=="" || compatible(p.name,ty,"$certain")!="$discard") {
                 available=true
                 let n=0
                 while n<p.labels.length() {
@@ -2666,7 +2701,7 @@ func matchCovered(types:string[],input:MatchPattern[][])->bool {
         if mode=="enum" {
             tag=(enumTypes[enumView[0]] ?? emptyRow)[n]
             const child=variants[tag] ?? ""
-            const env=[find(fields,fields.length(),child+".$payload")[1]]
+            const env=[(fields[child+".$payload"] ?? emptyRow)[1]]
             const vars=classVariables[child] ?? noBindings
             let j=0
             while j<vars.length() {env.append(vars[j][1]);env.append(enumView[j+1]);j+=1}
@@ -2708,7 +2743,7 @@ func matchCovered(types:string[],input:MatchPattern[][])->bool {
                     else {parts.append(wild)}
                 }
             } else {
-                if p.kind!="record" || p.name!="" && compatible(p.name,ty,"$accept")=="$discard" {continue}
+                if p.kind!="record" || p.name!="" && compatible(p.name,ty,"$certain")=="$discard" {continue}
                 for key in keys {
                     let member=wild
                     let i=0
@@ -3072,7 +3107,7 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
     if negative {t = consume()}
     let named = ""
     if peek() == "\{" && ("ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(t.at(0)) || uppercase.contains(t.at(0))) && (tokens[cursor[0]+1] == "\}" && adjacentBraces.contains(cursor[0]) || tokens[cursor[0]+1] != "$end" && tokens[cursor[0]+2] == ":") {
-        const symbol = find(scope,scope.length(),current[0]+"."+t)
+        const symbol = (scope[current[0]+"."+t] ?? emptyRow)
         if symbol.length() == 0 || symbol[2] != "class" && symbol[2] != "alias" {panic("unknown type "+t)}
         cursor[0] -= 1
         named = readType("",emptyRow)
@@ -3101,7 +3136,7 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
                 while i < schema.length() && schema[i] != name {i += 2}
                 if i < schema.length() {ty = schema[i+1]}
             } else if nominal.length() > 0 {
-                const field = find(fields,fields.length(),view[0]+"."+name)
+                const field = (fields[view[0]+"."+name] ?? emptyRow)
                 if field.length() > 0 && field[4] == "public" {ty=readType("$field",[field[1],expected])}
             }
             if named != "" && ty == "" {panic("unknown initializer field "+name)}
@@ -3173,6 +3208,7 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         const boolean = ty == "bool"
         const result = temporary("na_nil()", "$never")
         const taken = temporary("na_bool(false)","bool")[1]
+        let projection=false
         const patterns:MatchPattern[][]=[]
         need("\{")
         const entered = reachable[0]
@@ -3248,7 +3284,9 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
                 if arm[5] != "" {next = arm[5]}
                 result[5] = compatible(previous,next,mode)
             }
-            result[0] = compatible(result[0],arm[0],mode)
+            const commonType=compatible(result[0],arm[0],mode)
+            if hint=="" && !discard && commonType.contains("\{") && (compatible(commonType,result[0],"$certain")=="$discard" || compatible(commonType,arm[0],"$certain")=="$discard") {projection=true}
+            result[0]=commonType
             writeInstruction(result[1]+"="+arm[1]+";\}\}")
             if guarded {writeInstruction("\}")}
             active[0] = start
@@ -3274,6 +3312,11 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
             if ty.at(ty.length()-1)==">" && ty.split("<")[0]=="Result" {panic("non-exhaustive Result match")}
             if classIndices.contains(ty) {panic("non-exhaustive match on "+classes[classIndices[ty] ?? -1][1])}
             panic("non-exhaustive match on "+ty)
+        }
+        if projection {
+            parameterTests[0]=true
+            const term=readType("$token",[result[0]])
+            writeInstruction(result[1]+"=na_parameter_cast("+result[1]+","+term+","+term+",false);")
         }
         if result[0] == "float" || result[0] == "f32" || result[0] == "float?" || result[0] == "f32?" {result[1] = temporary(result[1],result[0])[1]}
         return result
@@ -3347,6 +3390,7 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         let expected = ""
         if hint.length() > 2 && hint.at(hint.length()-1) == "]" {expected = typePart(hint,"")}
         let itemType = expected
+        let projection=false
         const value = temporary("na_array(NULL,0)", "[]")
         if !take("]") {
             let done = false
@@ -3363,8 +3407,19 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
                     append = "na_extend"
                 } else if expected == "" && v[5] != "" {item = v[5]}
                 if itemType == "" {itemType = item}
-                else if expected == "" {itemType = compatible(itemType,item,"array")}
-                else if spread {compatible(expected,item,"payload")}
+                else if expected == "" {
+                    const commonType=compatible(itemType,item,"array")
+                    if commonType.contains("\{") && (compatible(commonType,itemType,"$certain")=="$discard" || compatible(commonType,item,"$certain")=="$discard") {projection=true}
+                    itemType=commonType
+                }
+                else if spread {
+                    compatible(expected,item,"payload")
+                    if expected.contains("\{") && compatible(expected,item,"$certain")=="$discard" {
+                        parameterTests[0]=true
+                        const from=readType("$token",[item]);const to=readType("$token",[expected])
+                        writeInstruction("for(int64_t j=0,end=na_length("+v[1]+").as.i;j<end;++j)\{if(!(j%64))na_safepoint();na_parameter_cast(na_index("+v[1]+",na_int(j)),"+from+","+to+",false);\}")
+                    }
+                }
                 else {compatible(expected,item,"")}
                 writeInstruction(append+"("+value[1]+","+v[1]+");")
                 done = take("]")
@@ -3374,6 +3429,11 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
         if itemType=="" || itemType=="nil" || itemType=="void" {
             if tryingOverload[0] {mismatch[0]=true}
             else {panic("array requires a concrete element type")}
+        }
+        if projection {
+            parameterTests[0]=true
+            const term=readType("$token",[itemType])
+            writeInstruction("for(int64_t j=0,end=na_length("+value[1]+").as.i;j<end;++j)\{if(!(j%64))na_safepoint();na_parameter_cast(na_index("+value[1]+",na_int(j)),"+term+","+term+",false);\}")
         }
         value[0] = itemType + "[]"
         return value
@@ -3562,12 +3622,12 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
     const isLocal = binding.length() > 0
     if !isLocal {
         let name = t
-        let symbol = find(scope, scope.length(), current[0] + "." + name)
+        let symbol = (scope[current[0] + "." + name] ?? emptyRow)
         let end = cursor[0]
         while peek() == "." && ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_".contains(tokens[cursor[0]+1].at(0)) || identifierChars.contains(tokens[cursor[0]+1].at(0))) {
             need(".")
             name = name + "." + identifier()
-            const candidate = find(scope, scope.length(), current[0] + "." + name)
+            const candidate = (scope[current[0] + "." + name] ?? emptyRow)
             if candidate.length() > 0 {symbol = candidate; end = cursor[0]}
         }
         cursor[0] = end
@@ -3679,7 +3739,7 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
     if binding.length() == 0 {panic("unknown variable " + t)}
     if t == "this" && (initializingField[0] || missingCount[0]>0) {
         if peek()!="." || tokens[cursor[0]+2]=="(" || find(methods,methods.length(),binding[1]+"."+tokens[cursor[0]+1]).length()>0 {panic("cannot use this before initialization finishes")}
-        const read=find(fields,fields.length(),enclosing[0]+"."+tokens[cursor[0]+1])
+        const read=(fields[enclosing[0]+"."+tokens[cursor[0]+1]] ?? emptyRow)
         if !initializingField[0] && read.length()>6 {panic("field read before initialization")}
         let i=0
         while i<missingCount[0] {
@@ -3751,7 +3811,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             }
         }
         if hint!="" && tokens[end]=="." {
-            let qualified=find(scope,scope.length(),current[0]+"."+head)
+            let qualified=(scope[current[0]+"."+head] ?? emptyRow)
             let pos=end
             while tokens[pos]=="." && qualified.length()>0 && qualified[2]=="module" {
                 qualified=find(exports,exports.length(),qualified[1]+"."+tokens[pos+1])
@@ -3835,7 +3895,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
     // Unqualified instance calls use the same capture, access and dispatch as this.method().
     let implicitMember=false
     if enclosing[0]!="" && (tokens[cursor[0]+1]=="(" || tokens[cursor[0]+1]=="<") && find(locals,active[0],"this").length()>0 {
-        implicitMember=find(methods,methods.length(),enclosing[0]+"."+token).length()>0 && find(locals,active[0],token).length()==0 && find(scope,scope.length(),current[0]+"."+token).length()==0
+        implicitMember=find(methods,methods.length(),enclosing[0]+"."+token).length()>0 && find(locals,active[0],token).length()==0 && !scope.contains(current[0]+"."+token)
     }
     let left=emptyRow
     if literalAt>=0 {left=["$literal","","pipeline literal","","",""];writeInstruction("")}
@@ -3957,13 +4017,19 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 let j = 0
                 while j < classes.length() {
                     const owner = classes[j][0]
-                    const field = find(fields,fields.length(),owner+"."+method)
+                    const field = (fields[owner+"."+method] ?? emptyRow)
                     if field.length() > 0 && field[4] == "public" {
                         read = identity+"==&type_"+owner+"?na_field("+slot+","+field[2]+"):"+read
                     }
                     j += 1
                 }
                 left = temporary("("+read+")",layout[i+1])
+                if layout[i+1].contains("\{") || layout[i+1].contains("$p") {
+                    // A public mutable member may have changed through its nominal owner.
+                    parameterTests[0]=true
+                    const term=readType("$token",[layout[i+1]])
+                    writeInstruction(left[1]+"=na_parameter_cast("+left[1]+","+term+","+term+",false);")
+                }
                 left[2] = "record field"
                 left[4] = method
             } else if shape.length() > 0 {
@@ -3998,7 +4064,7 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                         left=call(member[1],"$reference",left[1],mode,hint,explicit)
                     }
                 } else {
-                    const field = find(fields,fields.length(),key)
+                    const field = (fields[key] ?? emptyRow)
                     if field.length()==0 {
                         if peek()=="(" {panic("unknown instance method "+method)}
                         panic("unknown field "+method)
@@ -4010,14 +4076,19 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                     const fieldType=readType("$field",[field[1],base])
                     const own = left[2]=="this" && constructing[0]!="" && field[5]==enclosing[0]
                     const object = left[1]
-                    left = temporary("na_field("+object+","+field[2]+")",fieldType)
-                    left[2] = field[3]
-                    if own {left[2]="mut"}
-                    left[3] = object
-                    left[4] = field[2]
-                    if peek()=="(" && find(callableTypes,callableTypes.length(),fieldType).length()>0 {
-                        need("(")
-                        left=call(fieldType,"function value",left[1],"$invoke",hint,emptyRow)
+                    if !optional && !capturingTask[0] && fieldType=="string" && peek()=="." && tokens[cursor[0]+1]=="length" {
+                        consume();consume();need("(");need(")")
+                        left=temporary("na_field_length("+object+","+field[2]+")","int")
+                    } else {
+                        left = temporary("na_field("+object+","+field[2]+")",fieldType)
+                        left[2] = field[3]
+                        if own {left[2]="mut"}
+                        left[3] = object
+                        left[4] = field[2]
+                        if peek()=="(" && find(callableTypes,callableTypes.length(),fieldType).length()>0 {
+                            need("(")
+                            left=call(fieldType,"function value",left[1],"$invoke",hint,emptyRow)
+                        }
                     }
                 }
             } else {
@@ -4129,9 +4200,11 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             let source = left[0]
             let a=source
             let b=target
-            if a.at(a.length()-1)=="?" {a=typePart(a+"]","")}
-            if b.at(b.length()-1)=="?" {b=typePart(b+"]","")}
-            if source.contains("$p") || target.contains("$p") || nominalViews.contains(a) || nominalViews.contains(b) {
+            while a.at(a.length()-1)=="?" {a=typePart(a+"]","")}
+            while b.at(b.length()-1)=="?" {b=typePart(b+"]","")}
+            // A subclass or wider record can supply an optional field that the static view omits.
+            if source.contains("$p") || target.contains("$p") || nominalViews.contains(a) || nominalViews.contains(b) ||
+                b.at(0)=="\{" && (classIndices.contains(a) || a.at(0)=="\{") {
                 if !test && !source.contains("$p") && !target.contains("$p") && a!="nil" && compatible(a,b,"$accept")=="$discard" && compatible(b,a,"$accept")=="$discard" {
                     const from=nominalViews[a] ?? [a]
                     const dest=nominalViews[b] ?? [b]
@@ -4515,6 +4588,13 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             }
         }
     }
+    // A narrower static view can hide a present, incompatible optional field.
+    if !operandOnly && (!discard || peek()=="\}") && hint.contains("\{") && destination!=left[0] &&
+        (hint.at(0)=="\{" || hint.at(0)=="(" || hint.split("<")[0]=="Result") &&
+        compatible(destination,left[0],"$accept")!="$discard" && compatible(destination,left[0],"$certain")=="$discard" {
+        parameterTests[0]=true
+        writeInstruction(left[1]+"=na_parameter_cast("+left[1]+","+readType("$token",[left[0]])+","+readType("$token",[destination])+",false);")
+    }
     return left
 }
 
@@ -4627,7 +4707,13 @@ func conditional(resultType: string, value: string[]) -> bool {
                 if !elseExits && value[5] != "" {second = value[5]}
                 value[5] = compatible(firstInferred,second,mode)
             }
-            value[0] = compatible(first,value[0],mode)
+            const commonType=compatible(first,value[0],mode)
+            if value[4]=="" && value[3]!="$discard" && commonType.contains("\{") && (compatible(commonType,first,"$certain")=="$discard" || compatible(commonType,value[0],"$certain")=="$discard") {
+                parameterTests[0]=true
+                const term=readType("$token",[commonType])
+                writeInstruction(value[1]+"=na_parameter_cast("+value[1]+","+term+","+term+",false);")
+            }
+            value[0]=commonType
         }
     } else {value[2] = "if without else"}
     i = 0
@@ -4666,7 +4752,7 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
             need("this")
             need(".")
             const name=identifier()
-            const field=find(fields,fields.length(),enclosing[0]+"."+name)
+            const field=(fields[enclosing[0]+"."+name] ?? emptyRow)
             if field.length()==0 {panic("unknown field "+name)}
             if field[4]=="private" && enclosing[0]!=field[5] || field[4]=="protected" && compatible(field[5],enclosing[0],"ancestor")=="" {panic("inaccessible field "+name)}
             need("=")
@@ -5151,8 +5237,8 @@ func emit() {
     let entry = -1
     const order: int[] = []
     for entry in enumCases {
-        const owner=find(scope,scope.length(),entry[1])[1]
-        const subclass=find(scope,scope.length(),entry[2])[1]
+        const owner=(scope[entry[1]] ?? emptyRow)[1]
+        const subclass=(scope[entry[2]] ?? emptyRow)[1]
         if !enumTypes.contains(owner) {enumTypes.set(owner,[])}
         const tags=enumTypes[owner] ?? emptyRow
         tags.append(entry[0])
@@ -5302,7 +5388,7 @@ func emit() {
         let mode = "native"
         take("abstract")
         if peek() == "class" || peek()=="interface" {
-            owner = find(scope,scope.length(),current[0]+"."+tokens[cursor[0]+1])[1]
+            owner = (scope[current[0]+"."+tokens[cursor[0]+1]] ?? emptyRow)[1]
             mode = "primary"
         }
         let layout: string[][] = []
@@ -5329,7 +5415,7 @@ func emit() {
                 for inherited in classFields[parent] {
                     env[0]=inherited[1]
                     const row=[owner+"."+inherited[0].split(".")[1],readType("$substitute",env),inherited[2],inherited[3],inherited[4],inherited[5]]
-                    fields.append(row)
+                    fields[row[0]]=row
                     layout.append(row)
                 }
                 for inherited in classMembers[parent] {
@@ -5369,7 +5455,7 @@ func emit() {
         while true {
             const sig = header(owner,mode,emptyRow)
             const name = sig[0]
-            if mode == "native" {sig[0] = find(scope,scope.length(),current[0]+"."+name)[1]}
+            if mode == "native" {sig[0] = (scope[current[0]+"."+name] ?? emptyRow)[1]}
             else if mode == "primary" {
                 sig[0] = owner
                 primary = sig
@@ -5377,14 +5463,14 @@ func emit() {
                 let field=3
                 while field < sig.length() {
                     const key=owner+"."+sig[field]
-                    const inherited=find(fields,fields.length(),key)
+                    const inherited=(fields[key] ?? emptyRow)
                     let mutability=parameterModes[(field-3)/2]
                     if mutability=="...const" {mutability="const"} else if mutability=="...mut" {mutability="mut"}
                     if inherited.length()>0 {
                         if inherited[1]!=sig[field+1] || mutability=="mut" && inherited[3]!="mut" {panic("field conflicts with inherited field "+sig[field])}
                     } else {
                         const row=[key,sig[field+1],toString(layout.length()),mutability,"public",owner]
-                        fields.append(row)
+                        fields[row[0]]=row
                         layout.append(row)
                     }
                     field+=2
@@ -5393,7 +5479,7 @@ func emit() {
             else if mode=="secondary" {sig[0]="ctor"+toString(functions.length())}
             else {
                 const key = owner+"."+name
-                if find(fields,fields.length(),key).length()>0 {panic("method conflicts with field "+name)}
+                if fields.contains(key) {panic("method conflicts with field "+name)}
                 const inherited=find(methods,methods.length(),key)
                 if inherited.length()>0 && inherited[5]==owner {panic("duplicate method "+name)}
                 if overrideMember && inherited.length()==0 || !overrideMember && inherited.length()>0 && classes[classIndices[inherited[5]] ?? -1][5]!="interface" {panic("incorrect override declaration for "+name)}
@@ -5518,7 +5604,7 @@ func emit() {
                 const key=owner+"."+name
                 const existing=find(methods,methods.length(),key)
                 if existing.length()>0 && existing[5]==owner {panic("duplicate class member "+name)}
-                const inherited=find(fields,fields.length(),key)
+                const inherited=(fields[key] ?? emptyRow)
                 if stored && inherited.length()>0 {panic("field conflicts with inherited field "+name)}
                 let start=-1
                 if stored && take("=") {
@@ -5605,7 +5691,7 @@ func emit() {
                 } else {
                     const row=[key,ty,toString(layout.length()),mutability,visibility,owner]
                     if stored {row.append("stored");classInitializers[index].append([layout.length(),start,cursor[0]])}
-                    fields.append(row)
+                    fields[row[0]]=row
                     layout.append(row)
                 }
                 if !stored {primary.append(name);primary.append(ty);take(",")}
@@ -5703,7 +5789,7 @@ func emit() {
     }
     let libraryOnly=false
     const implicit = entry < 0
-    const namedMain = find(scope,scope.length(),"m0.main")
+    const namedMain = (scope["m0.main"] ?? emptyRow)
     if implicit {
         entry = functions.length()
         const sig: string[] = ["main","void","native"]
@@ -5866,7 +5952,7 @@ func emit() {
                     }
                     for field in classFields[index] {
                         const key=variable[1]+"."+field[0].split(".")[1]
-                        if find(fields,fields.length(),key).length()==0 {fields.append([key,field[1],field[2],field[3],field[4],field[5]])}
+                        if !fields.contains(key) {fields[key]=[key,field[1],field[2],field[3],field[4],field[5]]}
                     }
                     k+=1
                 }
@@ -6006,7 +6092,7 @@ func emit() {
                     let initial=""
                     i=3
                     while i<primary.length() {
-                        const field=find(fields,fields.length(),owner+"."+primary[i])
+                        const field=(fields[owner+"."+primary[i]] ?? emptyRow)
                         if field[5]==owner {
                             const ty=field[1]
                             const binding=find(locals,active[0],primary[i])
@@ -6050,7 +6136,7 @@ func emit() {
                         n=3
                         while n<primary.length() {
                             const param=primary[n]
-                            const field=find(fields,fields.length(),owner+"."+param)
+                            const field=(fields[owner+"."+param] ?? emptyRow)
                             let stored=""
                             if sig[2]=="primary" {stored=find(saved,saved.length(),param)[2]}
                             else {stored=temporary("na_field("+object[1]+","+field[2]+")",field[1])[1]}
@@ -6209,6 +6295,7 @@ func emit() {
         const opt=toString(typeHeads["$optional"] ?? -1)
         const result=toString(typeHeads["Result"] ?? -1)
         const nilToken=readType("$token",["nil"])
+        const nestedFields:Set<string>=Set()
         const tupleKinds: string[][]=[]
         for row in tuples {
             let head="$tuple"
@@ -6216,6 +6303,7 @@ func emit() {
             while n<row.length() {head+=":"+row[n];n+=2}
             if !typeHeads.contains(head) {typeHeads[head]=typeHeads.length()+1}
             const id=toString(typeHeads[head] ?? -1)
+            if row[0].contains("\{") || row[0].contains("$p") {nestedFields.add(id)}
             if find(tupleKinds,tupleKinds.length(),id).length()==0 {
                 const layout=[id]
                 n=1
@@ -6230,6 +6318,10 @@ func emit() {
             while n<row.length() {head+=":"+row[n];n+=2}
             if !typeHeads.contains(head) {typeHeads[head]=typeHeads.length()+1}
             const id=toString(typeHeads[head] ?? -1)
+            for at in 0..(row.length()-2)/2 {
+                const field=row[at*2+3]
+                if field.contains("\{") || field.contains("$p") {nestedFields.add(id+":"+row[at*2+2])}
+            }
             if find(recordKinds,recordKinds.length(),id).length()==0 {
                 const layout=[id]
                 n=2
@@ -6238,6 +6330,7 @@ func emit() {
             }
         }
         print("static bool na_parameter_accepts(NaValue wanted,NaValue source)\{if(wanted.as.i==source.as.i)return true;const size_t dest=na_type_constructor(wanted),from=na_type_constructor(source);")
+        print("if(source.as.i==("+readType("$token",["$never"])+").as.i)return true;")
         print("if(dest=="+opt+")return source.as.i==("+nilToken+").as.i||na_parameter_accepts(na_type_argument(wanted,0),from=="+opt+"?na_type_argument(source,0):source);")
         print("if(dest=="+result+"&&from=="+result+")return na_parameter_accepts(na_type_argument(wanted,0),na_type_argument(source,0))&&na_parameter_accepts(na_type_argument(wanted,1),na_type_argument(source,1));")
         for want in tupleKinds {
@@ -6279,7 +6372,7 @@ func emit() {
                 let ok="true"
                 n=1
                 while n<want.length() {
-                    const field=find(fields,fields.length(),c[0]+"."+want[n])
+                    const field=(fields[c[0]+"."+want[n]] ?? emptyRow)
                     const target="na_type_argument(wanted,"+toString(n-1)+")"
                     if field.length()==0 || field[4]!="public" {ok+="&&na_type_constructor("+target+")=="+opt}
                     else {ok+="&&na_parameter_accepts("+target+","+readType("$token",[field[1]])+")"}
@@ -6308,7 +6401,7 @@ func emit() {
         print("return false;\}")
         print("static NaValue na_parameter_cast(NaValue value,NaValue source,NaValue target,bool test)\{")
         print("NaValue inner=na_type_inner(target,"+opt+");if(value.tag==NA_NIL)\{bool ok=inner.tag!=NA_NIL||target.as.i==("+nilToken+").as.i;return test?na_bool(ok):na_checked_cast(value,ok);\}")
-        print("if(inner.tag!=NA_NIL)\{target=inner;\}inner=na_type_inner(source,"+opt+");if(inner.tag!=NA_NIL)\{source=inner;\}")
+        print("while(inner.tag!=NA_NIL)\{target=inner;inner=na_type_inner(target,"+opt+");\}while((inner=na_type_inner(source,"+opt+")).tag!=NA_NIL)source=inner;")
         for width in numbers {
             print("if(!test&&(value.tag==NA_INT||value.tag==NA_FLOAT)&&target.as.i==("+readType("$token",[width[0]])+").as.i)return na_number_cast(value,"+width[2]+");")
         }
@@ -6329,7 +6422,35 @@ func emit() {
                 print("if(shape=="+row[1]+")source="+readType("$token",[row[0]])+";")
             }
         }
-        print("bool ok=na_parameter_accepts(target,source);return test?na_bool(ok):na_checked_cast(value,ok);\}")
+        print("bool ok=na_parameter_accepts(target,source);")
+        // A field's declared view may itself hide a wider actual record or subclass.
+        // Descend only into nested target records. Each step consumes a field of the target.
+        for want in recordKinds {
+            for n in 1..want.length() {
+                const name=want[n]
+                if !nestedFields.contains(want[0]+":"+name) {continue}
+                print("if(ok&&na_type_constructor(target)=="+want[0]+")\{NaValue member=na_type_argument(target,"+toString(n-1)+");NaValue base=member;while((inner=na_type_inner(base,"+opt+")).tag!=NA_NIL)base=inner;switch(na_type_constructor(base))\{")
+                for shape in recordKinds {print("case "+shape[0]+":")}
+                for shape in tupleKinds {print("case "+shape[0]+":")}
+                print("case "+result+":")
+                print("\{const NaType *owner=na_class_of(value);NaValue field=na_nil();if(!owner)field=na_index(value,na_string(\""+name+"\",sizeof(\""+name+"\")-1));")
+                for c in classes {
+                    const field=fields[c[0]+"."+name] ?? emptyRow
+                    if c[5]!="interface" && field.length()>0 && field[4]=="public" {print("else if(owner==&type_"+c[0]+")field=na_field(value,"+field[2]+");")}
+                }
+                print("ok=na_parameter_cast(field,member,member,true).as.i;break;\}default:break;\}\}")
+            }
+        }
+        if recordKinds.length()>0 {
+            // For covariant immutable payloads check the stored value against the requested view.
+            print("if(ok&&na_type_constructor(target)=="+result+")\{const size_t i=na_is_ok(value)?0:1;ok=na_parameter_cast(na_payload(value),na_type_argument(source,i),na_type_argument(target,i),true).as.i;\}")
+            for tuple in tupleKinds {
+                if nestedFields.contains(tuple[0]) {
+                    print("if(ok&&na_type_constructor(target)=="+tuple[0]+")for(size_t i=0;ok&&i<"+toString(tuple.length()-1)+";++i)ok=na_parameter_cast(na_index(value,na_int((int64_t)i)),na_type_argument(source,i),na_type_argument(target,i),true).as.i;")
+                }
+            }
+        }
+        print("return test?na_bool(ok):na_checked_cast(value,ok);\}")
     }
     if testedRecords.length() > 0 {
         print("const size_t na_record_shape_count="+toString(records.length())+";")

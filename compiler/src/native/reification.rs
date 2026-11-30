@@ -121,6 +121,7 @@ impl Symbols<'_> {
         let optional = self.type_heads.borrow()["optional"];
         let result = self.type_heads.borrow()["named/Result"];
         let nil = self.type_token(&Type::named("nil"), &vars);
+        let never = self.type_token(&Type::named("$never"), &vars);
         let mut fields_for_class = Vec::new();
         let mut base_cases = String::new();
         let mut actual_type = String::from(
@@ -148,7 +149,14 @@ impl Symbols<'_> {
             }
             let fields = self.ir.public_fields[&c.name]
                 .iter()
-                .map(|(n, t)| (n.clone(), self.type_token(t, &args)))
+                .map(|(n, t)| {
+                    let index = self.ir.classes[&c.name]
+                        .fields
+                        .iter()
+                        .position(|f| &f.name == n)
+                        .unwrap();
+                    (n.clone(), (self.type_token(t, &args), index))
+                })
                 .collect::<BTreeMap<_, _>>();
             fields_for_class.push((id, fields));
             let bases = self.ir.ancestors[&c.name]
@@ -173,12 +181,16 @@ impl Symbols<'_> {
             .enumerate()
             .map(|(i, n)| (n, i))
             .collect::<BTreeMap<_, _>>();
-        code.push_str("static NaValue property_type(NaValue source,size_t name){switch(na_type_constructor(source)){\n");
+        code.push_str("static NaValue property_type(NaValue source,size_t name,NaValue owner,NaValue *item){switch(na_type_constructor(source)){\n");
         for (id, fields) in &fields_for_class {
             writeln!(code, "case {id}:switch(name){{").unwrap();
-            for (n, token) in fields {
+            for (n, (token, index)) in fields {
                 if let Some(i) = names.get(n) {
-                    writeln!(code, "case {i}:return {token};").unwrap();
+                    writeln!(
+                        code,
+                        "case {i}:if(item) *item=na_field(owner,{index}); return {token};"
+                    )
+                    .unwrap();
                 }
             }
             code.push_str("} break;\n");
@@ -188,16 +200,26 @@ impl Symbols<'_> {
             for (j, n) in fields.iter().enumerate() {
                 writeln!(
                     code,
-                    "case {}:return na_type_argument(source,{j});",
-                    names[n]
+                    "case {}:if(item) *item=na_index(owner,na_string(\"{n}\",{})); return na_type_argument(source,{j});",
+                    names[n],n.len()
                 )
                 .unwrap();
             }
             code.push_str("} break;\n");
         }
-        code.push_str("}return na_nil();}\nstatic bool assignable_type(NaValue wanted,NaValue source) {if(wanted.as.i==source.as.i)return true;size_t dest=na_type_constructor(wanted),from=na_type_constructor(source);\n");
-        writeln!(code,"if(dest=={optional}) return source.as.i==({nil}).as.i || assignable_type(na_type_argument(wanted,0),from=={optional} ? na_type_argument(source,0):source);").unwrap();
-        writeln!(code,"if(dest=={result} && from=={result}) return assignable_type(na_type_argument(wanted,0),na_type_argument(source,0)) && assignable_type(na_type_argument(wanted,1),na_type_argument(source,1));").unwrap();
+        code.push_str("}return na_nil();}\nstatic bool assignable_type(NaValue wanted,NaValue source,NaValue value) {size_t dest=na_type_constructor(wanted),from=na_type_constructor(source);\n");
+        writeln!(code, "if(source.as.i==({never}).as.i)return true;").unwrap();
+        writeln!(code,"if(dest=={optional}) return source.as.i==({nil}).as.i || assignable_type(na_type_argument(wanted,0),from=={optional} ? na_type_argument(source,0):source,value);").unwrap();
+        let composite = records
+            .keys()
+            .chain(tuples.keys())
+            .copied()
+            .chain(std::iter::once(result))
+            .map(|id| format!("head=={id}"))
+            .collect::<Vec<_>>()
+            .join(" || ");
+        writeln!(code,"if(from=={optional})return false; size_t head=dest; if(wanted.as.i==source.as.i && (value.tag==NA_NIL || !({composite})))return true;").unwrap();
+        writeln!(code,"if(dest=={result} && from=={result}) return assignable_type(na_type_argument(wanted,0),na_type_argument(source,0),value.tag!=NA_NIL && na_is_ok(value) ? na_payload(value):na_nil()) && assignable_type(na_type_argument(wanted,1),na_type_argument(source,1),value.tag!=NA_NIL && !na_is_ok(value) ? na_payload(value):na_nil());").unwrap();
         if !records.is_empty() {
             let eligible = fields_for_class
                 .iter()
@@ -207,9 +229,9 @@ impl Symbols<'_> {
                 .collect::<Vec<_>>()
                 .join(" || ");
             for (id, fields) in records.iter() {
-                writeln!(code, "if(dest=={id}){{if(!({eligible}))return false;").unwrap();
+                writeln!(code, "if(dest=={id}){{if(value.tag!=NA_NIL){{source=object_type(value,source);from=na_type_constructor(source);}}if(!({eligible}))return false;").unwrap();
                 for (j, n) in fields.iter().enumerate() {
-                    writeln!(code,"{{NaValue need=na_type_argument(wanted,{j}), field=property_type(source,{}); if(field.tag==NA_NIL ? na_type_constructor(need)!={optional} : !assignable_type(need,field))return false;}}",names[n]).unwrap();
+                    writeln!(code,"{{NaValue need=na_type_argument(wanted,{j}), shape=need, inner, item=na_nil();while((inner=na_type_inner(shape,{optional})).tag!=NA_NIL)shape=inner;size_t head=na_type_constructor(shape); NaValue field=property_type(source,{},value,value.tag!=NA_NIL && ({composite}) ? &item:NULL); if(field.tag==NA_NIL ? na_type_constructor(need)!={optional} : !assignable_type(need,field,item))return false;}}",names[n]).unwrap();
                 }
                 code.push_str("return true;}\n");
             }
@@ -218,7 +240,7 @@ impl Symbols<'_> {
             for (src, actual) in tuples.iter().filter(|(_, a)| {
                 a.len() == wanted.len() && wanted.iter().zip(*a).all(|(w, a)| w.is_none() || w == a)
             }) {
-                let items=(0..actual.len()).map(|i|format!("assignable_type(na_type_argument(wanted,{i}),na_type_argument(source,{i}))")).collect::<Vec<_>>();
+                let items=(0..actual.len()).map(|i|format!("assignable_type(na_type_argument(wanted,{i}),na_type_argument(source,{i}),value.tag==NA_NIL ? na_nil():na_index(value,na_int({i})))")).collect::<Vec<_>>();
                 writeln!(
                     code,
                     "if(dest=={id} && from=={src})return {};",
@@ -234,13 +256,13 @@ impl Symbols<'_> {
         writeln!(code, "switch(from){{{base_cases}}}return false;}}").unwrap();
         writeln!(code,"static NaValue parameter_cast(NaValue value,NaValue source,NaValue target,bool test) {{ NaValue inner=na_type_inner(target,{optional});").unwrap();
         writeln!(code,"if(value.tag==NA_NIL) {{bool ok=inner.tag!=NA_NIL || target.as.i==({nil}).as.i;return test ? na_bool(ok) : na_checked_cast(value,ok);}}").unwrap();
-        writeln!(code,"if(inner.tag!=NA_NIL) target=inner; inner=na_type_inner(source,{optional});if(inner.tag!=NA_NIL) source=inner;").unwrap();
+        writeln!(code,"while(inner.tag!=NA_NIL) {{target=inner;inner=na_type_inner(target,{optional});}} while((inner=na_type_inner(source,{optional})).tag!=NA_NIL)source=inner;").unwrap();
         for bits in ["i8", "i16", "i32", "i64", "f32", "f64"] {
             let t = Type::named(bits);
             let token = self.type_token(&t, &vars);
             writeln!(code,"if(!test && (value.tag==NA_INT || value.tag==NA_FLOAT) && target.as.i==({token}).as.i) return na_number_cast(value,{});",t.numeric().unwrap().native_width()).unwrap();
         }
-        code.push_str("bool ok=assignable_type(target,object_type(value,source));return test ? na_bool(ok):na_checked_cast(value,ok);}\n");
+        code.push_str("bool ok=assignable_type(target,object_type(value,source),value);return test ? na_bool(ok):na_checked_cast(value,ok);}\n");
     }
 }
 

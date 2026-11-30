@@ -925,6 +925,23 @@ impl<'a> Frame<'a> {
                 .unwrap();
             }
             let ty = self.syms.ir.ty(e);
+            if let Some(target) = self.syms.ir.implicit_shapes.get(&(e as *const _ as usize)) {
+                if let ExprKind::Spread(_) = &e.kind {
+                    let source = self.syms.type_token(ty.items().unwrap(), &self.type_vars);
+                    let dest = self
+                        .syms
+                        .type_token(target.items().unwrap(), &self.type_vars);
+                    writeln!(self.code,"for(int64_t j=0,n=na_length({slot}).as.i;j<n;++j) {{ if(!(j % 64)) na_safepoint(); (void)parameter_cast(na_index({slot},na_int(j)),{source},{dest},false); }}").unwrap();
+                } else {
+                    let source = self.syms.type_token(ty, &self.type_vars);
+                    let dest = self.syms.type_token(target, &self.type_vars);
+                    writeln!(
+                        self.code,
+                        "(void)parameter_cast({slot},{source},{dest},false);"
+                    )
+                    .unwrap();
+                }
+            }
             let number = match ty {
                 Type::Optional(t) => t.numeric(),
                 other => other.numeric(),
@@ -1159,10 +1176,10 @@ impl<'a> Frame<'a> {
             ExprKind::TypeOp(input, target, test) => {
                 let v = self.expr(input);
                 let optional = matches!(target, Type::Optional(_));
-                let inner = match target {
-                    Type::Optional(t) => t.as_ref(),
-                    t => t,
-                };
+                let mut inner = target;
+                while let Type::Optional(t) = inner {
+                    inner = t;
+                }
                 if self
                     .syms
                     .ir
@@ -1410,20 +1427,15 @@ impl<'a> Frame<'a> {
                         .ir
                         .types
                         .get(&(owner.as_ref() as *const Expr as usize))
-                    && let Some(layout) = self.syms.ir.classes.get(class)
+                    && self.syms.ir.classes.contains_key(class)
                     && let Some(&index) = self
                         .syms
                         .ir
                         .fields
                         .get(&(field.as_ref() as *const Expr as usize))
                 {
-                    let immutable = !layout.fields[index].mutable;
                     let object = self.expr(owner);
-                    let value = if immutable {
-                        format!("na_typed_field_length({object},{index})")
-                    } else {
-                        format!("na_length(na_typed_field({object},{index}))")
-                    };
+                    let value = format!("na_typed_field_length({object},{index})");
                     // Evaluate the receiver before a cooperative task may replace its field.
                     let length = self.store(value, false);
                     self.code.push_str("na_safepoint();\n");
@@ -1446,16 +1458,43 @@ impl<'a> Frame<'a> {
                     }
                     _ => None,
                 };
+                let spread_shapes = self
+                    .syms
+                    .ir
+                    .spread_shapes
+                    .get(&(e as *const _ as usize))
+                    .map(|shapes| {
+                        let position = self.label;
+                        self.label += 1;
+                        writeln!(self.code, "int64_t argument_offset{position}=0;").unwrap();
+                        (position, shapes)
+                    });
                 let values = arguments
                     .iter()
                     .enumerate()
                     .map(|(i, (_, arg))| {
-                        if i == 0
-                            && let Some(first) = piped
-                        {
-                            return first;
+                        let v = if let Some(first) = piped.filter(|_| i==0) {first} else {self.expr(arg)};
+                        if let Some((pos,shapes))=spread_shapes {
+                            // A runtime-length spread can cross formals with different structural types.
+                            let spread=matches!(arg.kind,ExprKind::Spread(_));
+                            let count=if spread {format!("na_length({v}).as.i")} else {"1".into()};
+                            let actual=self.syms.ir.ty(arg);
+                            let actual=if spread {actual.items().unwrap()} else {actual};
+                            let position=format!("argument_offset{pos}");
+                            for (_,slot,target) in shapes.iter().filter(|(input,_,_)| *input==i) {
+                                let source=self.syms.type_token(actual,&self.type_vars);
+                                let dest=self.syms.type_token(target,&self.type_vars);
+                                let tail=call.order[2]!=0 && *slot==call.order[1];
+                                if spread {
+                                    let end=if tail {count.clone()} else {format!("{slot}+1-{position}")};
+                                    writeln!(self.code,"for(int64_t j={position}>{slot} ? 0:{slot}-{position};j<{count} && j<{end};++j) {{if(!(j % 64)) na_safepoint(); (void)parameter_cast(na_index({v},na_int(j)),{source},{dest},false);}}").unwrap();
+                                } else {
+                                    let op=if tail {">="} else {"=="};
+                                    writeln!(self.code,"if({position}{op}{slot}) (void)parameter_cast({v},{source},{dest},false);").unwrap();
+                                }
+                            }
+                            writeln!(self.code,"{position}+={count};").unwrap();
                         }
-                        let v = self.expr(arg);
                         // Later argument expressions may mutate an earlier spread source.
                         if i + 1 < arguments.len() && matches!(arg.kind, ExprKind::Spread(_)) {
                             self.store(format!("na_spread_arguments({v},0,true)"), true)
@@ -1613,7 +1652,7 @@ impl<'a> Frame<'a> {
                     let crate::ast::MemberAccess::Instance(name) = access else {
                         unreachable!()
                     };
-                    return self.record_field(b, name);
+                    return self.record_field(b, name, ty);
                 }
                 let i = self.syms.ir.field(e);
                 if matches!(self.syms.ir.ty(base), Type::Tuple(_)) {
@@ -1697,7 +1736,24 @@ impl<'a> Frame<'a> {
         self.store(value, root)
     }
 
-    fn record_field(&mut self, subject: Slot, name: &str) -> Slot {
+    fn record_field(&mut self, subject: Slot, name: &str, ty: &Type) -> Slot {
+        let mut inner = ty;
+        while let Type::Optional(t) = inner {
+            inner = t;
+        }
+        if self.syms.ir.runtime_shapes
+            && (matches!(inner, Type::Record(_) | Type::Tuple(_))
+                || matches!(inner,Type::Named(n, _) if n=="Result" || self.type_vars.contains_key(n)))
+        {
+            // A mutable class field behind this structural view may have changed since conversion.
+            let projection = Type::Record(BTreeMap::from([(name.to_owned(), ty.clone())]));
+            let token = self.syms.type_token(&projection, &self.type_vars);
+            writeln!(
+                self.code,
+                "(void)parameter_cast({subject},na_nil(),{token},false);"
+            )
+            .unwrap();
+        }
         let result = self.store("na_nil()".into(), true);
         let label = self.label;
         self.label += 1;
@@ -1876,6 +1932,13 @@ impl<'a> Frame<'a> {
                             .collect::<Vec<_>>();
                         format!("({}) && {}", tests.join(" || "), args.join(" && "))
                     }
+                } else if let Some(target @ Type::Record(_)) = named {
+                    let source = self.syms.type_token(
+                        &self.syms.ir.patterns[&(p_outer as *const _ as usize)],
+                        &self.type_vars,
+                    );
+                    let target = self.syms.type_token(target, &self.type_vars);
+                    format!("parameter_cast({subject},{source},{target},true).as.i")
                 } else {
                     format!("{subject}.tag==NA_REF")
                 };
@@ -1904,7 +1967,11 @@ impl<'a> Frame<'a> {
                     let field = if let Some(slot) = slot {
                         self.store(format!("na_field({subject},{slot})"), true)
                     } else {
-                        self.record_field(subject, name)
+                        self.record_field(
+                            subject,
+                            name,
+                            &self.syms.ir.patterns[&(p as *const _ as usize)],
+                        )
                     };
                     let test = self.pattern(p, field);
                     writeln!(self.code, "shape_match{label} &= ({test});").unwrap();
