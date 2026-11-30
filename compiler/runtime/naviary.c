@@ -24,6 +24,14 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#if defined(__APPLE__) && defined(__x86_64__)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#define NAVIARY_MACOS_X86_64 1
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -182,7 +190,23 @@ static _Noreturn void na_fail(const char *reason) {
     exit(EXIT_FAILURE);
 }
 
+#ifdef NAVIARY_MACOS_X86_64
+static bool translated_cpu_clock;
+#endif
+
 static uint64_t clock_ns(clockid_t clock) {
+#ifdef NAVIARY_MACOS_X86_64
+    if (clock == CLOCK_THREAD_CPUTIME_ID && translated_cpu_clock) {
+        thread_basic_info_data_t info;
+        mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+        // pthread owns this port. The query borrows it only for the current call.
+        mach_port_t thread = pthread_mach_thread_np(pthread_self());
+        if (thread_info(thread, THREAD_BASIC_INFO, (thread_info_t)&info, &count) != KERN_SUCCESS ||
+            count != THREAD_BASIC_INFO_COUNT) na_fail("cannot read translated thread CPU time");
+        return ((uint64_t)info.user_time.seconds + (uint64_t)info.system_time.seconds) * UINT64_C(1000000000) +
+               ((uint64_t)info.user_time.microseconds + (uint64_t)info.system_time.microseconds) * UINT64_C(1000);
+    }
+#endif
     struct timespec t;
     clock_gettime(clock, &t);
     return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
@@ -748,6 +772,23 @@ static inline NaValue mark_edges(NaObj *obj, size_t start, size_t end, bool mino
     bool table = obj->kind == MAP || obj->kind == SET;
     bool remember = minor && obj->generation != gc.generation;
     NaValue young = na_nil();
+    if (obj->kind == OBJECT && start < end) {
+        // Mark slices and remembered cards both start at a 64-field boundary.
+        const NaType *type = obj->data.type;
+        uint64_t refs = type && type->references ? type->references[start / 64] : UINT64_MAX;
+        if (end - start < 64) refs &= (UINT64_C(1) << (end - start)) - 1;
+        while (refs) {
+            size_t i = start + (unsigned)__builtin_ctzll(refs);
+            refs &= refs - 1;
+            NaValue *slot = &((NaValue *)(obj + 1))[i];
+            if (slot->tag != NA_REF) continue;
+            NaValue value = {NA_REF, {.p = __atomic_load_n(&slot->as.p, __ATOMIC_ACQUIRE)}};
+            shade(value, minor);
+            if (remember && value.as.p->generation == gc.generation && !value.as.p->state->survived)
+                young = value;
+        }
+        return young;
+    }
     for (size_t i = start; i < end; i++) {
         NaValue value;
         if (table) {
@@ -758,12 +799,6 @@ static inline NaValue mark_edges(NaObj *obj, size_t start, size_t end, bool mino
             if (remember && key.tag == NA_REF && key.as.p->generation == gc.generation &&
                     !key.as.p->state->survived) young = key;
             value = (NaValue){entry.value_tag, entry.value};
-        } else if (obj->kind == OBJECT) {
-            const NaType *type = obj->data.type;
-            if (type && type->references && !(type->references[i / 64] & (UINT64_C(1) << (i % 64)))) continue;
-            NaValue *slot = &((NaValue *)(obj + 1))[i];
-            if (slot->tag != NA_REF) continue;
-            value = (NaValue){NA_REF, {.p = __atomic_load_n(&slot->as.p, __ATOMIC_ACQUIRE)}};
         } else if (obj->kind == ARRAY) {
             if (obj->element_tags[i] != NA_REF) continue;
             value = (NaValue){NA_REF, obj->data.elements[i]};
@@ -1141,6 +1176,17 @@ void na_init(void) {
     memset(&gc.slowest_escalation, 0, sizeof gc.slowest_escalation);
     const char *verbose = getenv("NAVIARY_GC_VERBOSE");
     gc.verbose = verbose && strcmp(verbose, "0") != 0;
+#ifdef NAVIARY_MACOS_X86_64
+    translated_cpu_clock = false;
+    if (gc.verbose) {
+        int translated = 0;
+        size_t size = sizeof translated;
+        // A missing key denotes native Intel. When detection is restricted, Mach works on either CPU.
+        if (sysctlbyname("sysctl.proc_translated", &translated, &size, NULL, 0) == 0)
+            translated_cpu_clock = size != sizeof translated || translated != 0;
+        else translated_cpu_clock = errno != ENOENT;
+    }
+#endif
     for (size_t i = 0; i < 128; i++) pthread_mutex_init(&gc.edges[i], NULL);
     // An idle worker must be waiting before the mutator can enter its first safepoint.
     pthread_mutex_lock(&gc.lock);

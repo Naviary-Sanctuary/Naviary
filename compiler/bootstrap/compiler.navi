@@ -4448,7 +4448,9 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                 const right = expression(precedence(op)+1,false,left[0],true)
                 compatible("$integer",right[0],"")
                 const item = compatible(left[0],right[0],"common")
-                left = temporary("na_range("+left[1]+","+right[1]+","+toString(op=="..=")+")","Range<"+item+">")
+                const first=left[1]
+                left = temporary("na_range("+first+","+right[1]+","+toString(op=="..=")+")","Range<"+item+">")
+                left[2]=op;left[3]=first;left[4]=right[1]
             } else if op == "??" {
                 let inner = destination
                 if left[0] != "nil" {
@@ -4922,7 +4924,20 @@ func block(resultType: string, tail: bool, value: string[], iterationBindings: i
                     writeInstruction("for(int64_t i=0;i<na_length("+items[1]+").as.i;i++)\{na_safepoint();")
                 } else if ty.length() > 7 && ty.split("<")[0] == "Range" && ty.at(ty.length()-1) == ">" {
                     item = ty.split("<")[1].split(">")[0]
-                    writeInstruction("for(int64_t i=0,n=na_length("+items[1]+").as.i,first=n?na_index("+items[1]+",na_int(0)).as.i:0;i<n;i++)\{na_safepoint();")
+                    let count="na_length("+items[1]+").as.i"
+                    let first="na_index("+items[1]+",na_int(0)).as.i"
+                    if items[2]==".." || items[2]=="..=" {
+                        const lower=items[3]
+                        const upper=items[4]
+                        const inclusive=toString(items[2]=="..=")
+                        const range="na_range("+lower+","+upper+","+inclusive+")"
+                        if lines[0]>0 && code[lines[0]-1]==items[1]+"="+range+";" {
+                            // Materialize the checked length in the former range slot. Keep the loop and its roots intact.
+                            code[lines[0]-1]="\{uint64_t span="+upper+".as.i<"+lower+".as.i?0:(uint64_t)"+upper+".as.i-(uint64_t)"+lower+".as.i;if(span>(uint64_t)INTPTR_MAX-"+inclusive+") (void)"+range+";"+items[1]+"=na_int((int64_t)(span+("+inclusive+"&&"+upper+".as.i>="+lower+".as.i)));\}"
+                            count=items[1]+".as.i";first=lower+".as.i"
+                        }
+                    }
+                    writeInstruction("for(int64_t i=0,n="+count+",first=n?"+first+":0;i<n;i++)\{na_safepoint();")
                     read = "na_int(first+i)"
                 } else {panic("cannot iterate "+ty)}
                 const binding = temporary(read,item)

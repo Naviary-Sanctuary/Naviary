@@ -1,6 +1,10 @@
 // Include the private state to reach the 64-bit boundary in a finite test.
 #include "naviary.c"
 #include <assert.h>
+#if defined(__x86_64__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 
 static size_t pending_runs, waiters, waiter_checksum;
 static NaValue waited;
@@ -165,6 +169,29 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc != 1) return 2;
+#if defined(__x86_64__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+    int translated = 0;
+    size_t size = sizeof translated;
+    if (sysctlbyname("sysctl.proc_translated", &translated, &size, NULL, 0) == 0 && translated == 1) {
+        assert(setenv("NAVIARY_GC_VERBOSE", "1", 1) == 0);
+        na_init();
+        assert(gc.verbose);
+        uint64_t measured[2], reference[2];
+        volatile uint32_t work = 1;
+        for (unsigned sample = 0; sample < 2; sample++) {
+            thread_basic_info_data_t info;
+            mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+            assert(thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO,
+                               (thread_info_t)&info, &count) == KERN_SUCCESS);
+            reference[sample] = ((uint64_t)info.user_time.seconds + info.system_time.seconds) * UINT64_C(1000000) +
+                                info.user_time.microseconds + info.system_time.microseconds;
+            measured[sample] = clock_ns(CLOCK_THREAD_CPUTIME_ID) / 1000;
+            if (!sample) for (unsigned i = 0; i < 8000000; i++) work = work * 1664525u + 1013904223u;
+        }
+        uint64_t cpu = measured[1] - measured[0], mach = reference[1] - reference[0];
+        assert(mach > 1000 && cpu >= mach * 8 / 10 && cpu <= mach * 12 / 10);
+    }
+#endif
     na_init();
     NaValue table = na_array(NULL, 8193);
     NaLocalFrame caller, callee;

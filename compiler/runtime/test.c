@@ -259,7 +259,8 @@ int main(int argc, char **argv) {
     na_collect(true);
     NaStats stats = na_stats();
     assert(stats.objects == 0 && stats.bytes == 0 && stats.collected >= 5000);
-    const uint64_t field_words[] = {0, 1};
+    // Unused high bits in the last descriptor word may be set by a C caller.
+    const uint64_t field_words[] = {0, UINT64_MAX};
     const NaType empty = {"Empty", 0, field_words + 2};
     const NaType scalar = {"Scalar", 1, field_words};
     const NaType unknown = {"Unknown", 1, NULL};
@@ -286,9 +287,11 @@ int main(int argc, char **argv) {
     memset(root, 0, sizeof root);
     na_collect(true);
     assert(na_stats().objects == 0);
-    const uint64_t sparse_fields[19] = {[8] = UINT64_C(1) << 63, [18] = 1};
+    const uint64_t sparse_fields[19] = {[8] = (UINT64_C(1) << 63) | (UINT64_C(1) << 6) | 1, [18] = UINT64_MAX};
     const NaType sparse = {"Sparse", 1153, sparse_fields};
     root[0] = na_instance(NULL, 0, &sparse, NULL);
+    na_set_field(root[0], 512, na_string("start", 5));
+    na_set_field(root[0], 518, na_string("middle", 6));
     na_set_field(root[0], 575, na_string("first", 5));
     na_collect(false);
     na_set_field(root[0], 1152, na_string("last", 4));
@@ -296,7 +299,9 @@ int main(int argc, char **argv) {
     na_collect(false);
     na_request_major();
     na_collect(false);
-    assert(na_stats().objects == 3);
+    assert(na_stats().objects == 5);
+    assert(!strcmp(na_string_cstr(na_field(root[0], 512)), "start"));
+    assert(!strcmp(na_string_cstr(na_field(root[0], 518)), "middle"));
     assert(!strcmp(na_string_cstr(na_field(root[0], 575)), "first"));
     assert(!strcmp(na_string_cstr(na_field(root[0], 1152)), "last"));
     root[0] = na_nil();

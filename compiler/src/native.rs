@@ -787,7 +787,10 @@ impl<'a> Frame<'a> {
                         let first = self.expr(from);
                         let last = self.expr(to);
                         let inclusive = op == "..=";
-                        writeln!(self.code, "int64_t count{label}=na_length(na_range({first},{last},{inclusive})).as.i;").unwrap();
+                        // A direct range has no escaping object. Preserve the runtime's target-int length check.
+                        writeln!(self.code, "uint64_t span{label}={last}.as.i<{first}.as.i?0:(uint64_t){last}.as.i-(uint64_t){first}.as.i;").unwrap();
+                        writeln!(self.code, "if(span{label}>(uint64_t)INTPTR_MAX-{inclusive}) (void)na_range({first},{last},{inclusive});").unwrap();
+                        writeln!(self.code, "int64_t count{label}=(int64_t)(span{label}+({inclusive}&&{last}.as.i>={first}.as.i));").unwrap();
                         writeln!(self.code, "for(int64_t i{label}=0;i{label}<count{label};i{label}++) {{\nna_safepoint(); {slot}=na_int({first}.as.i+i{label});").unwrap();
                     } else {
                         let collection = self.expr(iterable);

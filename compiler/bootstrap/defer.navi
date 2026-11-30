@@ -43,7 +43,10 @@ func load(path: string) -> Result<string, string> {
 func registrations() {
     let total = 0
     defer print(total)
-    for i in 0..256 {
+    let remaining = 256
+    let reads = 0
+    for i in 0..{reads += 1; remaining} {
+        remaining -= 1
         const item = Record(i)
         let count = i
         defer {
@@ -53,6 +56,7 @@ func registrations() {
         count += 1
         if i % 2 == 0 {continue}
     }
+    if reads != 1 || remaining != 0 {panic("incorrect range bound evaluation")}
 }
 
 func main() {
