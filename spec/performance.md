@@ -1,22 +1,28 @@
 # GC 성능과 메모리 사용
 
-## f8619a73 네이티브 GC 검증
+## 5d6dfb8a 네이티브 GC 검증
 
-소스 `f8619a73`에서 여섯 러너 중 6곳이 언어 명세와 로드맵 시험을 세 번 완료했습니다. 그래프 수정 중 수집 기준은 0/6곳, 단독 수집은 5/6곳, 300초 서비스 세 번은 1/6곳이 충족했습니다. 세 기준을 모두 통과한 러너는 0/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46372564105)
+소스 `5d6dfb8a`에서 여섯 러너 중 6곳이 언어 명세와 로드맵 시험을 세 번 완료했습니다. 그래프 수정 중 수집 기준은 0/6곳, 단독 수집은 6/6곳, 300초 서비스 세 번은 2/6곳이 충족했습니다. 세 기준을 모두 통과한 러너는 0/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46382477244)
 
-[환경별 Go 비교와 대기 태스크 마킹 시간](measurements/README.md)
-
-## e36dd930 네이티브 GC 검증
-
-소스 `e36dd930`에서 여섯 러너 중 6곳이 언어 명세와 로드맵 시험을 세 번 완료했습니다. 그래프 수정 중 수집 기준은 0/6곳, 단독 수집은 6/6곳, 300초 서비스 세 번은 2/6곳이 충족했습니다. 세 기준을 모두 통과한 러너는 0/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46375681301)
-
-[환경별 Go 비교와 대기 태스크 마킹 시간](measurements/README.md)
+[환경별 Go 비교와 대기 태스크의 GC 정지](measurements/README.md)
 
 ## 77c14b49 네이티브 GC 검증
 
 소스 `77c14b49`에서 여섯 러너 중 6곳이 언어 명세와 로드맵 시험을 세 번 완료했습니다. 그래프 수정 중 수집 기준은 1/6곳, 단독 수집은 5/6곳, 300초 서비스 세 번은 2/6곳이 충족했습니다. 세 기준을 모두 통과한 러너는 1/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46378646497)
 
-[환경별 Go 비교와 대기 태스크 마킹 시간](measurements/README.md)
+[환경별 Go 비교와 대기 태스크 마킹 시간](https://github.com/Naviary-Sanctuary/Naviary/blob/6a0769ee7912e526559ae2a45ee61b87fae68519/spec/measurements/README.md)
+
+## e36dd930 네이티브 GC 검증
+
+소스 `e36dd930`에서 여섯 러너 중 6곳이 언어 명세와 로드맵 시험을 세 번 완료했습니다. 그래프 수정 중 수집 기준은 0/6곳, 단독 수집은 6/6곳, 300초 서비스 세 번은 2/6곳이 충족했습니다. 세 기준을 모두 통과한 러너는 0/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46375681301)
+
+[환경별 Go 비교와 대기 태스크 마킹 시간](https://github.com/Naviary-Sanctuary/Naviary/blob/939895045832531e89599636b7bb8680e308935a/spec/measurements/README.md)
+
+## f8619a73 네이티브 GC 검증
+
+소스 `f8619a73`에서 여섯 러너 중 6곳이 언어 명세와 로드맵 시험을 세 번 완료했습니다. 그래프 수정 중 수집 기준은 0/6곳, 단독 수집은 5/6곳, 300초 서비스 세 번은 1/6곳이 충족했습니다. 세 기준을 모두 통과한 러너는 0/6곳입니다. [공식 실행](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46372564105)
+
+[환경별 Go 비교와 대기 태스크 마킹 시간](https://github.com/Naviary-Sanctuary/Naviary/blob/712469b31720539462cfd45322cd1acc4bdcda7e/spec/measurements/README.md)
 
 ## 네이티브 러너 여섯 곳의 검증 결과
 
