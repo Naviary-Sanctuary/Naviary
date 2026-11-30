@@ -163,7 +163,12 @@ static struct {
     size_t poll_at, assist_at, threshold, debt, major_debt, major_target, nursery_objects, nursery_edges, remembered_work;
     uint64_t cpu_at_worst_mark_start_ns, cpu_at_worst_mark_end_ns;
     uint64_t wall_at_max_pause_cpu_ns;
-    const char *path_at_max_pause_cpu;
+    const char *path_at_max_pause_cpu, *path_at_max_pause, *minor_deadline_site;
+    uint64_t major_entry_ns, major_entry_cpu_ns;
+    struct {
+        const char *site;
+        uint64_t wall_ns, cpu_ns, before_major_ns, before_major_cpu_ns;
+    } slowest_escalation;
     NaStats stats;
 } gc = { .lock = PTHREAD_MUTEX_INITIALIZER, .allocation = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER };
 
@@ -826,7 +831,10 @@ static bool collect_minor(uint64_t deadline) {
     size_t batches = 0;
     gc.mark_epoch++;
     mark_roots(true, false);
-    if (deadline && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
+    if (deadline && clock_ns(CLOCK_MONOTONIC) >= deadline) {
+        if (gc.verbose) gc.minor_deadline_site = "roots";
+        return false;
+    }
     NaObj *remembered = gc.remembered;
     gc.remembered = NULL;
     gc.remembered_epoch++;
@@ -834,14 +842,20 @@ static bool collect_minor(uint64_t deadline) {
     while (remembered) {
         NaObj *r = remembered;
         remembered = r->state->remembered_next;
-        if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
+        if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) {
+            if (gc.verbose) gc.minor_deadline_site = "remembered-objects";
+            return false;
+        }
         size_t end = (r->kind == MAP || r->kind == SET) ? r->capacity : r->length;
         size_t words = r->state->card_words ? r->state->card_words : 1;
         for (size_t j = 0; j < words; j++) {
             uint64_t bits = r->state->card_words ? r->state->dirty_cards[j] : 1;
             if (r->state->card_words) r->state->dirty_cards[j] = 0;
             while (bits) {
-                if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
+                if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) {
+                    if (gc.verbose) gc.minor_deadline_site = "remembered-cards";
+                    return false;
+                }
                 size_t start = (j * 64 + (unsigned)__builtin_ctzll(bits)) * 64;
                 if (start >= end) break;
                 NaValue young = mark_edges(r, start, end - start < 64 ? end : start + 64, true);
@@ -851,14 +865,20 @@ static bool collect_minor(uint64_t deadline) {
         }
     }
     while (gc.gray) {
-        if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
+        if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) {
+            if (gc.verbose) gc.minor_deadline_site = "gray";
+            return false;
+        }
         mark_slice(true);
     }
     NaObj *candidates = gc.young;
     gc.young = NULL;
     gc.nursery_objects = gc.nursery_edges = 0;
     while (candidates) {
-        if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) return false;
+        if (deadline && (++batches & 31) == 0 && clock_ns(CLOCK_MONOTONIC) >= deadline) {
+            if (gc.verbose) gc.minor_deadline_site = "nursery-sweep";
+            return false;
+        }
         NaObj *obj = candidates;
         candidates = obj->state->next;
         Page *p = obj->page;
@@ -899,6 +919,10 @@ static bool collect_minor(uint64_t deadline) {
 static bool begin_collection(bool major, uint64_t deadline) {
     uint64_t cpu_start = major && gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
     uint64_t start = major ? clock_ns(CLOCK_MONOTONIC) : 0;
+    if (major && gc.minor_deadline_site) {
+        gc.major_entry_ns = start;
+        gc.major_entry_cpu_ns = cpu_start;
+    }
     // Reuse cycle numbers only with the mutator stopped, no active major and gc.lock held.
     if (gc.generation >= UINT64_MAX - 1 || gc.mark_epoch == UINT64_MAX || gc.remembered_epoch == UINT64_MAX) {
         for (Page *page = gc.pages; page; page = page->next) {
@@ -1078,7 +1102,8 @@ void na_init(void) {
     gc.stats = (NaStats){0};
     gc.cpu_at_worst_mark_start_ns = gc.cpu_at_worst_mark_end_ns = 0;
     gc.wall_at_max_pause_cpu_ns = 0;
-    gc.path_at_max_pause_cpu = NULL;
+    gc.path_at_max_pause_cpu = gc.path_at_max_pause = gc.minor_deadline_site = NULL;
+    memset(&gc.slowest_escalation, 0, sizeof gc.slowest_escalation);
     const char *verbose = getenv("NAVIARY_GC_VERBOSE");
     gc.verbose = verbose && strcmp(verbose, "0") != 0;
     for (size_t i = 0; i < 128; i++) pthread_mutex_init(&gc.edges[i], NULL);
@@ -1123,8 +1148,19 @@ static void record_pause(uint64_t start, uint64_t cpu_start, bool minor, const c
         gc.wall_at_max_pause_cpu_ns = ns;
         gc.path_at_max_pause_cpu = path;
     }
+    if (gc.minor_deadline_site) {
+        if (!gc.slowest_escalation.site || cpu > gc.slowest_escalation.cpu_ns) {
+            gc.slowest_escalation.site = gc.minor_deadline_site;
+            gc.slowest_escalation.wall_ns = ns;
+            gc.slowest_escalation.cpu_ns = cpu;
+            gc.slowest_escalation.before_major_ns = gc.major_entry_ns - start;
+            gc.slowest_escalation.before_major_cpu_ns = gc.major_entry_cpu_ns - cpu_start;
+        }
+        gc.minor_deadline_site = NULL;
+    }
     gc.stats.mutator_gc_ns += ns;
-    if (ns > gc.stats.max_pause_ns) {
+    if (ns > gc.stats.max_pause_ns || (gc.verbose && !gc.path_at_max_pause)) {
+        gc.path_at_max_pause = path;
         gc.stats.max_pause_ns = ns;
         gc.stats.cpu_at_worst_pause_ns = cpu;
     }
@@ -1352,13 +1388,17 @@ void na_shutdown(void) {
     tokens.by_id = tokens.table = NULL;
     tokens.capacity = tokens.length = 0;
     if (gc.verbose) fprintf(stderr,
-        "Naviary GC: minor=%zu major=%zu peak_bytes=%zu live_bytes=%zu max_pause_us=%.1f max_minor_us=%.1f max_major_pause_us=%.1f max_heap_wait_us=%.1f max_pause_cpu_us=%.1f cpu_at_worst_pause_us=%.1f max_mark_start_us=%.3f max_mark_end_us=%.3f cpu_at_worst_mark_start_us=%.3f cpu_at_worst_mark_end_us=%.3f wall_at_max_pause_cpu_us=%.3f path_at_max_pause_cpu=%s escalated_minor=%zu major_in_progress=%d\n",
+        "Naviary GC: minor=%zu major=%zu peak_bytes=%zu live_bytes=%zu max_pause_us=%.1f max_minor_us=%.1f max_major_pause_us=%.1f max_heap_wait_us=%.1f max_pause_cpu_us=%.1f cpu_at_worst_pause_us=%.1f max_mark_start_us=%.3f max_mark_end_us=%.3f cpu_at_worst_mark_start_us=%.3f cpu_at_worst_mark_end_us=%.3f wall_at_max_pause_cpu_us=%.3f path_at_max_pause_cpu=%s path_at_max_pause=%s max_escalation_cpu_us=%.3f wall_at_max_escalation_cpu_us=%.3f before_major_wall_us=%.3f before_major_cpu_us=%.3f minor_deadline_site=%s escalated_minor=%zu major_in_progress=%d\n",
         gc.stats.minor_cycles, gc.stats.major_cycles, gc.stats.peak_bytes, gc.stats.bytes,
         gc.stats.max_pause_ns / 1000., gc.stats.max_minor_ns / 1000., gc.stats.max_major_pause_ns / 1000., gc.stats.max_heap_wait_ns / 1000.,
         gc.stats.max_pause_cpu_ns / 1000., gc.stats.cpu_at_worst_pause_ns / 1000.,
         gc.stats.max_mark_start_ns / 1000., gc.stats.max_mark_end_ns / 1000.,
         gc.cpu_at_worst_mark_start_ns / 1000., gc.cpu_at_worst_mark_end_ns / 1000.,
         gc.wall_at_max_pause_cpu_ns / 1000., gc.path_at_max_pause_cpu ? gc.path_at_max_pause_cpu : "none",
+        gc.path_at_max_pause ? gc.path_at_max_pause : "none",
+        gc.slowest_escalation.cpu_ns / 1000., gc.slowest_escalation.wall_ns / 1000.,
+        gc.slowest_escalation.before_major_ns / 1000., gc.slowest_escalation.before_major_cpu_ns / 1000.,
+        gc.slowest_escalation.site ? gc.slowest_escalation.site : "none",
         gc.stats.escalated_minor_cycles, gc.phase != IDLE);
 }
 

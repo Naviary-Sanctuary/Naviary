@@ -227,7 +227,20 @@ func readType(initial: string, supplied: string[]) -> string {
         if dest==source || source=="nil" || source=="$never" || !dest.contains("\{") && !dest.contains("$p") {return ""}
         let inner=dest
         while inner.at(inner.length()-1)=="?" {inner=typePart(inner+"]","")}
-        if find(records,records.length(),inner).length()==0 && find(tuples,tuples.length(),inner).length()==0 && inner.split("<")[0]!="Result" {return ""}
+        const shape=find(records,records.length(),inner)
+        if shape.length()==0 && find(tuples,tuples.length(),inner).length()==0 && inner.split("<")[0]!="Result" {return ""}
+        if inner==dest && shape.length()>2 && classIndices.contains(source) {
+            let stable=true
+            let i=2
+            while stable && i<shape.length() {
+                const ty=shape[i+1]
+                const field=fields[source+"."+shape[i]] ?? emptyRow
+                stable=(ty=="string" || ty=="bool" || find(numbers,numbers.length(),ty).length()>0) &&
+                    field.length()>0 && field[1]==ty && field[3]=="const" && field[4]=="public"
+                i+=2
+            }
+            if stable {return ""}
+        }
         if compatible(dest,source,"$accept")=="$discard" {return ""}
         // A mutable field behind even a statically compatible record view can change.
         parameterTests[0]=true

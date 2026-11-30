@@ -552,6 +552,34 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
             .flat_map(|c| c.captures.values_mut())
             .for_each(|(ty, _)| *ty = inference.resolve(ty, true));
     }
+    checker.implicit_shapes.retain(|id, target| {
+        let Type::Record(required) = target else {
+            return true;
+        };
+        let Some(Type::Named(name, args)) = checker.types.get(id) else {
+            return true;
+        };
+        let Some(layout) = checker.classes.get(name) else {
+            return true;
+        };
+        // A nominal, immutable scalar field retains its declared type through every alias.
+        !args.is_empty()
+            || required.is_empty()
+            || !required.iter().all(|(key, ty)| {
+                (ty.numeric().is_some() || ty.is("string") || ty.is("bool"))
+                    && layout.fields.iter().any(|field| {
+                        &field.name == key
+                            && !field.mutable
+                            && &field.ty == ty
+                            && checker.declarations[field.owner.as_str()]
+                                .access
+                                .get(key)
+                                .copied()
+                                .unwrap_or_default()
+                                == Visibility::Public
+                    })
+            })
+    });
     let runtime_shapes = !checker.record_targets.is_empty()
         || !checker.parameter_tests.is_empty()
         || !checker.implicit_shapes.is_empty()
