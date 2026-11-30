@@ -33,3 +33,7 @@ function main: int does not satisfy constraint	type argument does not satisfy it
 empty array requires an element type	empty array requires an element type	func select<T>(a:T,b:T)->T{a}func main(){const n:int=select(...[]);print(n)}
 spread requires an array	spread requires an array	func select<T>(a:T,b:T)->T{a}func main(){print(select(...1))}
 too many arguments before spreading	wrong argument count for select or no matching parameter list	func select<T>(a:T,b:T)->T{a}func main(){const rest:int[]=[];print(select(1,2,3,...rest))}
+duplicate or reserved type parameter 'string'	reserved type parameter string	func lift<string>(r:Result<string,bool>)->Result<string,bool>?{r} func main(){}
+duplicate or reserved type parameter 'i32'	reserved type parameter i32	class Bird(){static func read<i32>(){}} func main(){}
+duplicate or reserved type parameter 'Range'	reserved type parameter Range	interface Trait<Range>{} func main(){}
+duplicate or reserved type parameter 'Task'	reserved type parameter Task	class Holder<Task>(){} func main(){}

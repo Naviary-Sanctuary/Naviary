@@ -13,3 +13,4 @@ invalid character range	invalid character range	func main(){print(match "x"{'x'.
 unknown pattern field 'bad'	unknown pattern field bad	class Bird(name:string){}func main(){print(match Bird("R"){Bird{bad,..}=>1,_=>0})}
 non-exhaustive match on bool[]	non-exhaustive match on bool[]	func main(){print(match [true]{[true,...] if true=>1, []=>0,[false,...]=>2})}
 unrelated record pattern type	unrelated record pattern type	type Row={x:int};type Detailed={x:int,y:int};func main(){let a:Row={x:1};print(match a{Detailed{..}=>1,_=>0})}
+non-exhaustive match on Result<int, string>?	non-exhaustive match on Result<int,string>?	func check(x:Result<int,string>?)->int{match x{Ok(n)=>n,Err(_)=>0}}func main(){}

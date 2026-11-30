@@ -55,7 +55,18 @@ cases = [
     ("07.destructure", "", 'let (age,name)=(age:2,name:"Rio"); print(age); print(name)', "2\nRio\n"),
     ("08.record", "", 'let p={name:"Rio",age:2}; print(p.name)', "Rio\n"),
     ("08.alias", 'type Bird={name:string, age?:int}', 'let p:Bird={name:"Rio"}; print(p.name)', "Rio\n"),
-    ("09.narrow", "", "let n:int?=4; if n != nil { print(n+1) }; let empty:int?; print(empty ?? 7)", "5\n7\n"),
+    ("09.narrow", """
+        func guarded(r:Result<int,string>?)->int {
+            if r==nil {return 0}
+            match r {Ok(v)=>v,Err(_)=>-1}
+        }
+        type MaybeResult=Result<int,string>?
+        func optional(r:MaybeResult?)->int {match r {nil=>0,Ok(v)=>v,Err(_)=>-1}}
+    """, """
+        let n:int?=4; if n != nil { print(n+1) }; let empty:int?; print(empty ?? 7)
+        print(guarded(nil)); print(guarded(Ok(4))); print(guarded(Err("retry")))
+        print(optional(nil)); print(optional(Ok(5))); print(optional(Err("retry")))
+    """, "5\n7\n0\n4\n-1\n0\n5\n-1\n"),
     ("09.chain", 'class Bird(name:string) {}', 'let b:Bird?=Bird("Rio"); print(b?.name?.length() ?? 0); b=nil; print(b?.name?.length() ?? 0)', "3\n0\n"),
     ("10.variables", "", "count := 0; count += 2; let score:float=1.5; const name=\"Rio\"; print(count); print(score); print(name)", "2\n1.5\nRio\n"),
     ("11.default", "", 'let s:string?; print(s ?? "empty")', "empty\n"),

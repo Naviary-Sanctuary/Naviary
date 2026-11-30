@@ -12,7 +12,8 @@ func describe(value:Bird)->func()->string {
         Bird{name,..} => ()=>name
     }
 }
-func quadrant(p:Result<(bool,bool),string>)->int {
+func quadrant(p:Result<(bool,bool),string>?)->int {
+    if p==nil {return -1}
     match p {Ok(true,_)=>1, Ok(false,true)=>2, Ok(false,false)=>3, Err(_)=>0}
 }
 func byte(n:i8)->int {match n {-128..0=>0,0.. =>1}}
@@ -23,8 +24,30 @@ func run(a:int[])->string {
         [head,...,last] => "{head}/{last}"
     }
 }
-func optional(r:Result<int,string>)->int? { match r {Ok(v)=>v,Err(_)=>nil} }
+type MaybeResult=Result<int,string>?
+func optional(r:MaybeResult?)->int? { match r {Ok(v)=>v,Err(_)=>nil,nil=>-1} }
 func main() {
+    let pairs:Result<(bool,bool)?,string>[]=[Ok(nil),Ok((false,true)),Err("error")]
+    let checked=0
+    for entry in pairs {
+        match entry {
+            Ok(pair)=>{if pair==nil {continue};if !pair.0 && pair.1 {checked+=1}},
+            Err(_)=>{checked+=2}
+        }
+    }
+    if checked!=3 {panic("incorrect optional pattern binding")}
+    let absent:MaybeResult=nil
+    if quadrant(nil)!=-1 || optional(nil)!=-1 || optional(absent)!=-1 {panic("incorrect nil match arm")}
+    let value:int?=3
+    let turns=0
+    let total=0
+    if value!=nil {
+        while turns<2 {
+            total+=match value {nil as whole=>whole??2,whole=>whole??0}
+            value=nil;turns+=1
+        }
+    }
+    if total!=5 {panic("incorrect match on a loop back edge")}
     print(optional(Ok(4))??0);print(optional(Err("missing"))??0)
     print(choose(true).name);print(choose(false).name)
     let f=describe(Parrot("리오",2))

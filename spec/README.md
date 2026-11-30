@@ -165,7 +165,7 @@ let length = user?.name?.length()
 let value = nothing ?? 0 // nothing is nil, so value is 0
 ```
 
-Testing a local optional against `nil` narrows its type in the branch where it has a value. A `while x != nil` condition tests the binding again before each iteration. Inside a loop, an earlier guard remains valid across an iteration only when every path returning to the loop preserves the non-nil value. A nullable assignment on a path that breaks out of the loop can affect uses after the loop. A fact derived from a loop guard or a branch that exits early lets an expression use the present value. An unannotated copy of the binding still infers its declared optional type, and the binding continues to accept optional access and coalescing. A mutable binding shared with a closure requires a fresh value whose type can be checked independently.
+Testing a local optional against `nil` narrows its type in the branch where it has a value. A `while x != nil` condition tests the binding again before each iteration. Inside a loop, an earlier guard remains valid across an iteration only when every path returning to the loop preserves the non-nil value. A nullable assignment on a path that breaks out of the loop can affect uses after the loop. A fact derived from a loop guard or a branch that exits early lets an expression use the present value. An unannotated copy of the binding still infers its declared optional type, and the binding continues to accept optional access and coalescing. A mutable binding shared with a closure requires a fresh value whose type can be checked independently. After a nil guard exits the function, the `Ok` and `Err` arms cover a present `Result<T,E>`. If the subject can still be nil, an exhaustive match also covers `nil` or uses a catch-all arm. Applying `?` to an optional type alias still has one observable `nil` value.
 
 ### Variables
 
@@ -572,6 +572,8 @@ class Button(x: int, y: int, label: string, width:int, height:int): Drawable, Cl
 ```
 
 #### Generic Class
+
+Class, interface, enum, function and method declarations share the same rules for type parameter names. The built-in names `bool`, `string`, `void`, `int`, `float`, `i8`, `i16`, `i32`, `i64`, `f32`, `f64`, `Map`, `List`, `Set`, `Range`, `Result` and `Task`, and the receiver names `this` and `super`, are reserved even when the declaration never uses that parameter.
 
 ```naviary
 class Container<T>(mut items: T[]) {

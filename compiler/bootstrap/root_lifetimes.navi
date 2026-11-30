@@ -1,4 +1,5 @@
 extern func bench_collect()
+extern func bench_defer()
 extern func bench_managed_bytes()->i64
 
 class Wing(tag:int){}
@@ -78,4 +79,16 @@ func main(){
     }
     bench_collect()
     print(bench_managed_bytes()-baseline)
+
+    bench_defer()
+    let lower=3
+    let expected=3
+    let reads=0
+    const before=bench_managed_bytes()
+    for i in lower..={reads+=1;lower=5;lower} {
+        lower=0
+        if i!=expected {panic("incorrect range bound evaluation")}
+        expected+=1
+    }
+    if reads!=1 || expected!=6 || bench_managed_bytes()!=before {panic("incorrect direct range")}
 }

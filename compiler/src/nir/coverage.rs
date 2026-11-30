@@ -137,6 +137,10 @@ impl Checker<'_> {
         }
         match ty {
             Type::Optional(inner) => {
+                let mut present = inner.as_ref();
+                while let Type::Optional(next) = present {
+                    present = next;
+                }
                 specialize(vec![], &|p| {
                     matches!(
                         p,
@@ -146,7 +150,7 @@ impl Checker<'_> {
                         })
                     )
                     .then(Vec::new)
-                }) && specialize(vec![*inner.clone()], &|p| {
+                }) && specialize(vec![present.clone()], &|p| {
                     (!matches!(
                         p,
                         Pattern::Literal(Expr {

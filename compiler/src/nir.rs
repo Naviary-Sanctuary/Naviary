@@ -553,6 +553,18 @@ pub fn check(ast: ast::Program) -> Checked<Program> {
             .for_each(|(ty, _)| *ty = inference.resolve(ty, true));
     }
     checker.implicit_shapes.retain(|id, target| {
+        // Lifting this Result to an optional preserves both concrete payload types.
+        if let Type::Optional(inner) = target
+            && let Type::Named(name, args) = inner.as_ref()
+            && name == "Result"
+            && checker.types.get(id) == Some(inner)
+            && args.iter().all(|arg| {
+                arg.numeric().is_some() || arg.is("bool") || arg.is("string")
+                    || matches!(arg, Type::Named(name, params) if params.is_empty() && checker.classes.contains_key(name))
+            })
+        {
+            return false;
+        }
         let Type::Record(required) = target else {
             return true;
         };
@@ -1018,7 +1030,7 @@ impl<'a> Checker<'a> {
             if self.declarations.contains_key(g.name.as_str())
                 || [
                     "int", "float", "string", "bool", "void", "Map", "List", "Set", "Result", "i8",
-                    "i16", "i32", "i64", "f32", "f64", "Range", "this", "super",
+                    "i16", "i32", "i64", "f32", "f64", "Range", "Task", "this", "super",
                 ]
                 .contains(&g.name.as_str())
                 || scope
@@ -3520,35 +3532,50 @@ impl<'a> Checker<'a> {
         scope: &mut Scope,
         hint: Option<&Type>,
     ) -> Checked<Type> {
-        let mut ty = self.expression(value, scope, None)?;
+        let ty = self.expression(value, scope, None)?;
+        let mut covered_ty = &ty;
+        let mut pattern_ty = None;
+        let mut provisional_type = None;
         if let ExprKind::Name(name) = &value.kind
             && let Some((_, id)) = scope.origins.get(name)
             && scope.non_nil.contains(id)
             && let Some((declared @ Type::Optional(_), _)) = scope.locals.get(name)
+            && ty != *declared
         {
+            while let Type::Optional(inner) = covered_ty {
+                covered_ty = inner;
+            }
             if !scope.branch_non_nil.contains(id) {
-                ty = declared.clone();
-            } else if let Some(check) = &scope.loop_check
-                && arms.iter().any(|arm| {
-                    matches!(
-                        &arm.pattern,
-                        Pattern::Literal(Expr {
-                            kind: ExprKind::Nil,
-                            ..
-                        })
-                    )
-                })
-            {
+                pattern_ty = Some(declared.clone());
+            } else if let Some(check) = &scope.loop_check {
                 check.borrow_mut().provisional += 1;
-                ty = declared.clone();
+                provisional_type = Some(declared.clone());
             }
         }
         let mut result = Type::named("$never");
         let mut fallthrough: Option<HashSet<usize>> = None;
         for arm in arms {
             let mut inner = scope.clone();
-            arm.pattern.bindings()?;
-            self.pattern(&arm.pattern, &ty, &mut inner)?;
+            let bindings = arm.pattern.bindings()?;
+            self.pattern(&arm.pattern, pattern_ty.as_ref().unwrap_or(&ty), &mut inner)?;
+            if let Some(declared) = &provisional_type {
+                // A loop back edge may widen a whole-subject binding on the next pass.
+                for name in bindings {
+                    let mut pending = vec![&arm.pattern];
+                    while let Some(pattern) = pending.pop() {
+                        match pattern {
+                            Pattern::Bind(n) | Pattern::Alias(_, n) if *n == name => {}
+                            Pattern::Alias(p, _) => pending.push(p),
+                            Pattern::Alternative(choices) => pending.extend(choices),
+                            _ => break,
+                        }
+                        if pending.is_empty() {
+                            inner.locals.get_mut(&name).unwrap().0 = declared.clone();
+                            inner.non_nil.insert(inner.origins[&name].1);
+                        }
+                    }
+                }
+            }
             if let Some(guard) = &arm.guard {
                 let t = self.expression(guard, &mut inner, Some(&Type::named("bool")))?;
                 self.expect(&Type::named("bool"), &t, &inner)?;
@@ -3583,8 +3610,8 @@ impl<'a> Checker<'a> {
             .filter(|a| a.guard.is_none())
             .map(|a| &a.pattern)
             .collect::<Vec<_>>();
-        if !self.covered(&ty, &covering) {
-            return Err(format!("non-exhaustive match on {}", ty.label()));
+        if !self.covered(covered_ty, &covering) {
+            return Err(format!("non-exhaustive match on {}", covered_ty.label()));
         }
         if let Some(facts) = fallthrough {
             scope.non_nil = facts;
@@ -3595,11 +3622,22 @@ impl<'a> Checker<'a> {
     }
 
     fn pattern(&mut self, pat: &Pattern, ty: &Type, scope: &mut Scope) -> Checked<()> {
-        self.patterns.insert(pat as *const _ as usize, ty.clone());
         let mut base = ty;
+        let mut nullable = ty;
         while let Type::Optional(inner) = base {
+            nullable = base;
             base = inner;
         }
+        let ty = match pat {
+            Pattern::Variant(..) => base,
+            Pattern::Array(..)
+            | Pattern::Record(..)
+            | Pattern::Literal(_)
+            | Pattern::Range(..)
+            | Pattern::OpenRange(_) => nullable,
+            _ => ty,
+        };
+        self.patterns.insert(pat as *const _ as usize, ty.clone());
         // A floating subject compares against the original integer, including beyond 2^53.
         let integer = Numeric::Signed(64).ty();
         let ty = match pat {
@@ -3745,6 +3783,13 @@ impl<'a> Checker<'a> {
                     return Err("expected a literal pattern".into());
                 }
                 let t = self.expression(e, scope, Some(ty))?;
+                if t.is("nil")
+                    && !self.accepts(ty, &t, scope, true)
+                    && let Some(check) = &scope.loop_check
+                {
+                    check.borrow_mut().provisional += 1;
+                    return Ok(());
+                }
                 self.expect(ty, &t, scope)
             }
             Pattern::Range(a, b, inclusive) => {

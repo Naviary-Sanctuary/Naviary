@@ -286,3 +286,47 @@ func main(){
             .contains("non-exhaustive")
     );
 }
+
+#[test]
+fn lifting_results_into_optionals_keeps_structural_payload_checks() {
+    let directory = BuildDir::create(&env::temp_dir()).unwrap();
+    let path = directory.path().join("result.navi");
+    fs::write(
+        &path,
+        r#"class Bird(name:string){}
+func main(){let r:Result<Bird,string>=Ok(Bird("Rio"));let lifted:Result<Bird,string>?=r;print(lifted!=nil)}"#,
+    )
+    .unwrap();
+    let program = compiler::modules::check(&path).unwrap();
+    assert!(
+        !compiler::native::Native::lower(&program)
+            .program
+            .contains("(void)parameter_cast(")
+    );
+
+    fs::write(
+        &path,
+        r#"interface Resident {}
+class Named(name:string):Resident {}
+class Counted(name:int):Resident {}
+class Shelf(mut resident:Resident) {}
+type Entry={resident:{name?:string}}
+func main(){
+    const shelf=Shelf(Named("Rio"))
+    let view:Entry=shelf
+    let r:Result<Entry,bool>=Ok(view)
+    shelf.resident=Counted(4)
+    let lifted:Result<Entry,bool>?=r
+    print(lifted!=nil)
+}"#,
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_naviary"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    assert!(run.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("invalid type cast"));
+}
