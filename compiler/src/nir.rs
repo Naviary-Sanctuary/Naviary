@@ -2214,20 +2214,19 @@ impl<'a> Checker<'a> {
             Index(recv, key) => {
                 let t = self.expression(recv, scope, None)?;
                 let int = Type::named("int");
-                let k = self.expression(key, scope, self.element(&t).map(|_| &int))?;
-                if let Some(item) = self.element(&t) {
-                    self.expect(&int, &k, scope)?;
-                    Ok(item.clone())
-                } else if let Type::Named(n, ts) = &t {
-                    if n == "Map" && !self.declarations.contains_key("Map") {
-                        self.expect(&ts[0], &k, scope)?;
-                        Ok(Type::Optional(Box::new(ts[1].clone())))
-                    } else {
-                        Err(format!("{} is not indexable", t.label()))
-                    }
+                let (key_type, result) = if let Some(item) = self.element(&t) {
+                    (&int, item.clone())
+                } else if let Type::Named(n, ts) = &t
+                    && n == "Map"
+                    && !self.declarations.contains_key("Map")
+                {
+                    (&ts[0], Type::Optional(Box::new(ts[1].clone())))
                 } else {
-                    Err(format!("{} is not indexable", t.label()))
-                }
+                    return Err(format!("{} is not indexable", t.label()));
+                };
+                let k = self.expression(key, scope, Some(key_type))?;
+                self.expect(key_type, &k, scope)?;
+                Ok(result)
             }
             TypeOp(value, target, test) => {
                 self.validate_value(target, scope)?;

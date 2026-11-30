@@ -10,3 +10,5 @@ spread requires an array	spread requires an array	func main(){let s=Set<int>();l
 expected i16, found i8	expected i16, found i8	func main(){let a:i8[]=[1];let b:i16[]=[...a];print(b)}
 sum requires numeric items	sum requires numeric items	func main(){let a=["Rio"];print(a.sum())}
 sum expects 0 arguments	sum expects 0 arguments	func main(){let a=[1,2];let s=a.sum(2);print(s)}
+expected i8, found i16	expected i8, found i16	func main(){let m=Map<i8,string>();let k:i16=1;m[k]="wide"}
+expected i8, found i16	expected i8, found i16	func main(){let m=Map<i8,string>();let k:i16=1;print(m[k])}

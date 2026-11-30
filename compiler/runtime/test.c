@@ -286,6 +286,22 @@ int main(int argc, char **argv) {
     memset(root, 0, sizeof root);
     na_collect(true);
     assert(na_stats().objects == 0);
+    const uint64_t sparse_fields[19] = {[8] = UINT64_C(1) << 63, [18] = 1};
+    const NaType sparse = {"Sparse", 1153, sparse_fields};
+    root[0] = na_instance(NULL, 0, &sparse, NULL);
+    na_set_field(root[0], 575, na_string("first", 5));
+    na_collect(false);
+    na_set_field(root[0], 1152, na_string("last", 4));
+    na_collect(false);
+    na_collect(false);
+    na_request_major();
+    na_collect(false);
+    assert(na_stats().objects == 3);
+    assert(!strcmp(na_string_cstr(na_field(root[0], 575)), "first"));
+    assert(!strcmp(na_string_cstr(na_field(root[0], 1152)), "last"));
+    root[0] = na_nil();
+    na_collect(true);
+    assert(na_stats().objects == 0 && na_stats().bytes == 0);
     // A promoting map can retain a newborn key in one entry and a newborn value in another.
     root[0] = na_map();
     root[1] = na_string("older key", 9);

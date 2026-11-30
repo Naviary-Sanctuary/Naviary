@@ -32,6 +32,15 @@ func main() {
     let counters:Map<int,int> = Map()
     let effects:int[]=[]
     counters[sizes(0,effects)] = sizes(1,effects)
+    const narrowKey:i8=127
+    const wideKeys=Map::new<i64,string>{narrowKey+1:"wrapped",4294967297:"wide"}
+    let calls=0
+    wideKeys[{calls+=1;narrowKey}]={calls+=1;"max"}
+    if wideKeys[{calls+=1;narrowKey}]!="max" || calls!=3 || wideKeys.get(-128)!="wrapped" || wideKeys[4294967297]!="wide" {panic("incorrect widened map key")}
+    const roundedKeys=Map<f32,string>()
+    const roundUp:i32=16777219
+    roundedKeys[roundUp]="rounded"
+    if roundedKeys.get(16777220)!="rounded" || roundedKeys[16777218]!=nil {panic("incorrect rounded map key")}
     log.append(counters[1] ?? 0)
     key.append(effects[0]+effects[1])
     print(log.get(0))

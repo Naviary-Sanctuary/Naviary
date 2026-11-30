@@ -799,6 +799,12 @@ static void mark_slice(bool minor) {
     if (locked) pthread_mutex_lock(edges_of(obj));
     size_t size = (obj->kind == MAP || obj->kind == SET) ? obj->capacity : obj->length;
     size_t start = p->metadata[slot].cursor;
+    if (obj->kind == OBJECT && size > 64 && obj->data.type && obj->data.type->references) {
+        const uint64_t *refs = obj->data.type->references;
+        // Bound each slice even for a large instance with no pointers.
+        for (unsigned words = 0; words < 8 && start < size && !refs[start / 64]; words++)
+            start += size - start < 64 ? size - start : 64;
+    }
     size_t end = size - start > 64 ? start + 64 : size;
     if (end != size) p->metadata[slot].cursor = end;
     else {

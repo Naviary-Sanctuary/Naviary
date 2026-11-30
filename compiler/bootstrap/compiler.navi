@@ -3695,8 +3695,8 @@ func atom(discard: bool, hint: string, operandOnly: bool, implicitMember: bool) 
                 const keyType = typePart(ty,"key")
                 const valueType = typePart(ty,"value")
                 while !take("\}") {
-                    const key = expression(1,false,"",false)
-                    compatible(keyType,key[0],"payload")
+                    const key = expression(1,false,keyType,false)
+                    compatible(keyType,key[0],"")
                     need(":")
                     const item = expression(1,false,valueType,false)
                     compatible(valueType,item[0],"")
@@ -4002,13 +4002,11 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
             const ty = left[0]
             const container = left[1]
             const map = ty.length() > 4 && ty.at(0) == "M" && ty.at(ty.length()-1) == ">" && ty.split("<")[0] == "Map"
-            const index = expression(1, false, if map {""} else {"int"}, false)
+            const keyType = if map {typePart(ty,"key")} else {"int"}
+            const index = expression(1,false,keyType,false)
             need("]")
-            let item = ""
-            if map {
-                compatible(typePart(ty,"key"),index[0],"payload")
-                item = typePart(ty,"value")+"?"
-            } else {compatible("int",index[0],"");item = typePart(ty,"")}
+            compatible(keyType,index[0],"")
+            const item = if map {typePart(ty,"value")+"?"} else {typePart(ty,"")}
             let read = "na_index"
             if ty.at(ty.length()-1)=="]" || ty.split("<")[0]=="List" {read="na_typed_array_at"}
             left = temporary(read+"("+container+","+index[1]+")",item)

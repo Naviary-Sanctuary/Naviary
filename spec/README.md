@@ -105,7 +105,7 @@ scores.set("History", 50)
 let value = scores.get("History")?
 ```
 
-A map index or plain `get(key)` returns `V?`. Checked lookup uses `require(key) -> Result<V,string>`. Direct `get(key)?` uses checked lookup in a Result-returning function. A present key carrying nil succeeds when the map value type is optional.
+Map literals, indexing, and method calls use the declared key type for the key expression. A map index or plain `get(key)` returns `V?`. Checked lookup uses `require(key) -> Result<V,string>`. Direct `get(key)?` uses checked lookup in a Result-returning function. A present key carrying nil succeeds when the map value type is optional.
 
 ### Tuple
 
