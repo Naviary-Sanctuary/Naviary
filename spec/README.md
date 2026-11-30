@@ -40,7 +40,7 @@ let d = 0b1010      // int (binary)
 let e = 0o755       // int (octal)
 ```
 
-Signed integer arithmetic wraps at its result width. An annotated integer literal must fit its destination. Widening integers and converting an integer to a floating-point argument are implicit. A conversion preserves the value computed at the original width. For example, with `x: i8 = 127`, assigning `x + 1` to an `i64` stores `-128`. An `f32` expression rounds to single precision before promotion to `f64`. An explicit `as` conversion selects a narrower numeric width.
+Signed integer arithmetic wraps at its result width. An annotated integer literal must fit its destination. Widening integers and converting an integer to a floating-point argument are implicit. A conversion preserves the value computed at the original width. For example, with `x: i8 = 127`, assigning `x + 1` to an `i64` stores `-128`. An `f32` expression rounds to single precision before promotion to `f64`. Converting an integer to `f32` rounds the integer directly to single precision. In arithmetic with an `f32` and an integer, the integer converts to `f32` before the operation. Comparisons between an integer and a floating-point value use their original values. An explicit `as` conversion selects a narrower numeric width.
 
 An integer range retains the common width of its endpoints. For example, iterating a `Range<i64>` yields `i64` even on a 32-bit target. Its length must fit the target's `int`.
 

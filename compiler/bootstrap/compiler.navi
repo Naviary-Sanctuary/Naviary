@@ -4434,6 +4434,10 @@ func expression(minimum: int, discard: bool, mut hint: string, operandOnly: bool
                         code="na_int((int64_t)((uint64_t)"+a+".as.i"+operation+"(uint64_t)"+b+".as.i))"
                     } else if integers && (operation=="/" || operation=="%") {
                         code="(("+b+".as.i==0||"+b+".as.i==-1)?"+code+":na_int("+a+".as.i"+operation+b+".as.i))"
+                    } else if ty=="f32" && left[0]=="f32" && second.length()>0 && second[1]<"5" {
+                        code="na_binary(\""+operation+"\","+a+",na_number_cast("+b+",-32))"
+                    } else if ty=="f32" && right[0]=="f32" && first.length()>0 && first[1]<"5" {
+                        code="na_binary(\""+operation+"\",na_number_cast("+a+",-32),"+b+")"
                     } else if floats && " + - * / ".contains(" "+operation+" ") {
                         code="na_float("+a+".as.f"+operation+b+".as.f)"
                     }

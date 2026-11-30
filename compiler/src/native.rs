@@ -868,6 +868,16 @@ impl<'a> Frame<'a> {
                     )
                 }
             }
+            "+" | "-" | "*" | "/" | "**"
+                if matches!(operands, Some((Numeric::Signed(_), Numeric::Float(32)))) =>
+            {
+                format!("na_binary(\"{op}\",na_number_cast({a},-32),{b})")
+            }
+            "+" | "-" | "*" | "/" | "**"
+                if matches!(operands, Some((Numeric::Float(32), Numeric::Signed(_)))) =>
+            {
+                format!("na_binary(\"{op}\",{a},na_number_cast({b},-32))")
+            }
             "+" | "-" | "*" | "/" if floats => {
                 format!("na_float({a}.as.f {op} {b}.as.f)")
             }

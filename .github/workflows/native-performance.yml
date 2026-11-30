@@ -240,3 +240,14 @@ jobs:
           for pass in 1 2 3; do
             "$service" 300 100 16 | sed "s/^/GO SERVICE $pass /"
           done
+
+      - name: Measure graph pause CPU and elapsed time
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          graph=build/native-qualification/graph-diagnostics
+          if [[ "$RUNNER_OS" == Windows ]]; then graph+=.exe; fi
+          "$NAVIARY_EXE" build compiler/benches/graph/main.navi --link compiler/benches/graph/metrics.c -o "$graph"
+          for pass in 1 2 3; do
+            "$NAVIARY_PYTHON" compiler/benches/graph/diagnose.py "$graph" | sed "s/^/PHASE $pass /"
+          done

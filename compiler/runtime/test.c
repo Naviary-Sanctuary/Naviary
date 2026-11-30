@@ -55,6 +55,34 @@ int main(int argc, char **argv) {
     root[0] = na_nil();
     na_collect(true);
     assert(na_stats().objects == 0 && na_stats().bytes == 0);
+    // A table can acquire its first reference after surviving as a scalar-only collection.
+    root[0] = na_map();
+    root[1] = na_map();
+    root[2] = na_set();
+    for (int i = 0; i < 128; i++) {
+        na_set_index(root[0], na_int(i), na_int(i));
+        na_set_index(root[1], na_int(i), na_int(i));
+        na_builtin("Set.add", (NaValue[]){root[2], na_int(i)}, 2);
+    }
+    const char key[] = "table key with an embedded\0byte";
+    root[3] = na_string(key, sizeof key - 1);
+    root[4] = na_string("only in value", 13);
+    root[5] = na_string("only in set", 11);
+    na_collect(true);
+    na_request_major();
+    na_set_index(root[0], root[3], na_int(17));
+    na_set_index(root[1], na_int(0), root[4]);
+    na_builtin("Set.add", (NaValue[]){root[2], root[5]}, 2);
+    root[3] = root[4] = root[5] = na_nil();
+    na_collect(true);
+    na_collect(true);
+    assert(na_stats().objects == 6);
+    assert(na_index(root[0], na_string(key, sizeof key - 1)).as.i == 17);
+    assert(na_equal(na_index(root[1], na_int(0)), na_string("only in value", 13)));
+    assert(na_builtin("Set.contains", (NaValue[]){root[2], na_string("only in set", 11)}, 2).as.i);
+    root[0] = root[1] = root[2] = na_nil();
+    na_collect(true);
+    assert(na_stats().bytes == 0);
     const NaMethod vtable[] = {first_field};
     root[0] = na_object(vtable, 1, 2);
     root[65] = na_string("앵무새", 9);

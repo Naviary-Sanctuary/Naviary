@@ -116,7 +116,7 @@ struct NaObj {
     union { NaValue *values; NaPayload *elements; Entry *entries; int64_t start; const NaType *type; char *bytes; } data;
     union { const NaMethod *vtable; uint8_t *element_tags; Page *string_page; TaskFiber *task; size_t record_shape; };
     uint32_t cached_length;
-    union { uint16_t cached_field; atomic_bool array_has_refs; };
+    union { uint16_t cached_field; atomic_bool collection_has_refs; };
     uint8_t kind, slot;
 };
 struct Page {
@@ -160,6 +160,9 @@ static struct {
     // The mutator starts and finishes marking. Zero disables its mark barriers.
     uint64_t generation, mark_generation, mark_epoch, remembered_epoch, last_major_remembered_epoch;
     size_t poll_at, assist_at, threshold, debt, major_debt, major_target, nursery_objects, nursery_edges, remembered_work;
+    uint64_t cpu_at_worst_mark_start_ns, cpu_at_worst_mark_end_ns;
+    uint64_t wall_at_max_pause_cpu_ns;
+    const char *path_at_max_pause_cpu;
     NaStats stats;
 } gc = { .lock = PTHREAD_MUTEX_INITIALIZER, .allocation = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER };
 
@@ -401,7 +404,8 @@ static void shade(NaValue v, bool minor) {
     // The marker is the only bitmap writer while the mutator tests insertion barriers.
     atomic_store_explicit(&p->marked, marked | bit, memory_order_relaxed);
     if (obj->kind == STRING || obj->kind == RANGE ||
-            (obj->kind == ARRAY && !atomic_load_explicit(&obj->array_has_refs, memory_order_relaxed))) return;
+            ((obj->kind == ARRAY || obj->kind == MAP || obj->kind == SET) &&
+             !atomic_load_explicit(&obj->collection_has_refs, memory_order_relaxed))) return;
     if (obj->kind == OBJECT) {
         const NaType *type = obj->data.type;
         if (atomic_load_explicit(&obj->length, memory_order_relaxed) == 0 ||
@@ -507,8 +511,8 @@ static void store_edge(NaObj *owner, size_t index, NaValue *slot, NaValue value)
     }
     if (owner->kind == ARRAY) {
         if ((uint64_t)value.tag > NA_REF) na_fail("invalid value tag");
-        if (value.tag == NA_REF && !atomic_load_explicit(&owner->array_has_refs, memory_order_relaxed))
-            atomic_store_explicit(&owner->array_has_refs, true, memory_order_relaxed);
+        if (value.tag == NA_REF && !atomic_load_explicit(&owner->collection_has_refs, memory_order_relaxed))
+            atomic_store_explicit(&owner->collection_has_refs, true, memory_order_relaxed);
         owner->element_tags[index] = (uint8_t)value.tag;
         owner->data.elements[index] = value.as;
     } else *slot = value;
@@ -891,6 +895,7 @@ static bool collect_minor(uint64_t deadline) {
 }
 
 static void begin_major(void) {
+    uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
     uint64_t start = clock_ns(CLOCK_MONOTONIC);
     gc.mark_epoch++;
     gc.insert_count = 0;
@@ -912,10 +917,14 @@ static void begin_major(void) {
     gc.traced_snapshot_count = gc.snapshot_count;
     pthread_cond_signal(&gc.changed);
     uint64_t ns = clock_ns(CLOCK_MONOTONIC) - start;
-    if (ns > gc.stats.max_mark_start_ns) gc.stats.max_mark_start_ns = ns;
+    if (ns > gc.stats.max_mark_start_ns) {
+        gc.stats.max_mark_start_ns = ns;
+        if (gc.verbose) gc.cpu_at_worst_mark_start_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu_start;
+    }
 }
 
 static void finish_mark(bool rescan_roots) {
+    uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
     uint64_t start = clock_ns(CLOCK_MONOTONIC);
     for (size_t i = 0; i < gc.insert_count; i++) shade(gc.insertions[i], false);
     gc.insert_count = 0;
@@ -938,7 +947,10 @@ static void finish_mark(bool rescan_roots) {
     }
     pthread_cond_broadcast(&gc.changed);
     uint64_t ns = clock_ns(CLOCK_MONOTONIC) - start;
-    if (ns > gc.stats.max_mark_end_ns) gc.stats.max_mark_end_ns = ns;
+    if (ns > gc.stats.max_mark_end_ns) {
+        gc.stats.max_mark_end_ns = ns;
+        if (gc.verbose) gc.cpu_at_worst_mark_end_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu_start;
+    }
 }
 
 static void *gc_worker(void *unused) {
@@ -1030,6 +1042,9 @@ void na_init(void) {
     gc.debt = gc.major_debt = gc.nursery_objects = gc.nursery_edges = gc.remembered_work = 0;
     gc.last_major_remembered_epoch = 1;
     gc.stats = (NaStats){0};
+    gc.cpu_at_worst_mark_start_ns = gc.cpu_at_worst_mark_end_ns = 0;
+    gc.wall_at_max_pause_cpu_ns = 0;
+    gc.path_at_max_pause_cpu = NULL;
     const char *verbose = getenv("NAVIARY_GC_VERBOSE");
     gc.verbose = verbose && strcmp(verbose, "0") != 0;
     for (size_t i = 0; i < 128; i++) pthread_mutex_init(&gc.edges[i], NULL);
@@ -1061,10 +1076,15 @@ void na_leave(NaFrame *frame) {
     }
 }
 
-static void record_pause(uint64_t start, uint64_t cpu_start, bool minor) {
+static void record_pause(uint64_t start, uint64_t cpu_start, bool minor, const char *path) {
     uint64_t ns = clock_ns(CLOCK_MONOTONIC) - start;
     uint64_t cpu = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu_start : 0;
-    if (cpu > gc.stats.max_pause_cpu_ns) gc.stats.max_pause_cpu_ns = cpu;
+    // The first sample owns a tie, including a CPU clock that has not advanced.
+    if (gc.verbose && (!gc.path_at_max_pause_cpu || cpu > gc.stats.max_pause_cpu_ns)) {
+        gc.stats.max_pause_cpu_ns = cpu;
+        gc.wall_at_max_pause_cpu_ns = ns;
+        gc.path_at_max_pause_cpu = path;
+    }
     gc.stats.mutator_gc_ns += ns;
     if (ns > gc.stats.max_pause_ns) {
         gc.stats.max_pause_ns = ns;
@@ -1101,36 +1121,49 @@ void na_safepoint(void) {
         // Sweeps own the allocation lock. Marking owns the collector lock before any edge lock.
         pthread_mutex_t *lock = phase == SWEEP ? &gc.allocation : &gc.lock;
         if (pthread_mutex_trylock(lock) != 0) return;
+        const char *path = "assist-phase-changed";
         for (unsigned i = 0; i < 16 && gc.phase == phase; i++) {
-            if (phase == SWEEP) sweep_page();
-            else if (gc.gray || gc.snapshot_count) mark_slice(false);
-            else {
+            if (phase == SWEEP) {
+                path = "sweep-assist";
+                sweep_page();
+            } else if (gc.gray || gc.snapshot_count) {
+                path = "mark-assist";
+                mark_slice(false);
+            } else {
+                if (!i) path = "mark-assist-handshake";
                 gc.handshake = true;
                 break;
             }
             if (clock_ns(CLOCK_MONOTONIC) - start >= UINT64_C(16000)) break;
         }
         pthread_mutex_unlock(lock);
-        record_pause(start, cpu_start, false);
+        record_pause(start, cpu_start, false, path);
         return;
     }
     if (pthread_mutex_trylock(&gc.lock) != 0) return;
     bool minor = false;
+    const char *path = "safepoint-no-work";
     if (gc.phase == IDLE && gc.debt >= gc.threshold) {
         // A long interval without a safepoint or a large live pointer array can overwhelm a minor pause.
         if (gc.major_debt >= gc.major_target || gc.debt > gc.threshold * 2 ||
             gc.root_slots - gc.tenured_root_slots > 32768 ||
-            gc.nursery_edges > 16384 || gc.nursery_objects > 16384 || gc.remembered_work > 16384) begin_major();
-        else {
+            gc.nursery_edges > 16384 || gc.nursery_objects > 16384 || gc.remembered_work > 16384) {
+            path = "safepoint-major-start";
+            begin_major();
+        } else {
             // Reserve time for the snapshot and operating-system scheduling.
             minor = collect_minor(start + UINT64_C(150000));
+            path = minor ? "safepoint-minor" : "minor-to-major";
             if (!minor) {
                 gc.stats.escalated_minor_cycles++;
                 begin_major();
             }
         }
-    } else if (gc.phase == MARK && gc.handshake) finish_mark(true);
-    record_pause(start, cpu_start, minor);
+    } else if (gc.phase == MARK && gc.handshake) {
+        path = "safepoint-mark-handshake";
+        finish_mark(true);
+    }
+    record_pause(start, cpu_start, minor, path);
     pthread_mutex_unlock(&gc.lock);
 }
 
@@ -1138,8 +1171,9 @@ void na_request_major(void) {
     uint64_t start = clock_ns(CLOCK_MONOTONIC);
     uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
     pthread_mutex_lock(&gc.lock);
-    if (gc.phase == IDLE) begin_major();
-    record_pause(start, cpu_start, false);
+    bool idle = gc.phase == IDLE;
+    if (idle) begin_major();
+    record_pause(start, cpu_start, false, idle ? "request-major-start" : "request-already-active");
     pthread_mutex_unlock(&gc.lock);
 }
 
@@ -1172,8 +1206,8 @@ void na_collect(bool major) {
                 uint64_t start = clock_ns(CLOCK_MONOTONIC);
                 uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
                 finish_mark(rescan_roots);
+                record_pause(start, cpu_start, false, rescan_roots ? "collect-mark-finish-rescan" : "collect-mark-finish");
                 rescan_roots = false;
-                record_pause(start, cpu_start, false);
             } else pthread_cond_wait(&gc.changed, &gc.lock);
         }
         if (started) break;
@@ -1181,7 +1215,7 @@ void na_collect(bool major) {
         uint64_t cpu_start = gc.verbose ? clock_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
         if (major) begin_major();
         else collect_minor(0);
-        record_pause(start, cpu_start, !major);
+        record_pause(start, cpu_start, !major, major ? "collect-major-start" : "collect-minor");
         started = true;
     }
     uint64_t elapsed = clock_ns(CLOCK_MONOTONIC) - requested;
@@ -1275,11 +1309,13 @@ void na_shutdown(void) {
     tokens.by_id = tokens.table = NULL;
     tokens.capacity = tokens.length = 0;
     if (gc.verbose) fprintf(stderr,
-        "Naviary GC: minor=%zu major=%zu peak_bytes=%zu live_bytes=%zu max_pause_us=%.1f max_minor_us=%.1f max_major_pause_us=%.1f max_heap_wait_us=%.1f max_pause_cpu_us=%.1f cpu_at_worst_pause_us=%.1f max_mark_start_us=%.3f max_mark_end_us=%.3f\n",
+        "Naviary GC: minor=%zu major=%zu peak_bytes=%zu live_bytes=%zu max_pause_us=%.1f max_minor_us=%.1f max_major_pause_us=%.1f max_heap_wait_us=%.1f max_pause_cpu_us=%.1f cpu_at_worst_pause_us=%.1f max_mark_start_us=%.3f max_mark_end_us=%.3f cpu_at_worst_mark_start_us=%.3f cpu_at_worst_mark_end_us=%.3f wall_at_max_pause_cpu_us=%.3f path_at_max_pause_cpu=%s\n",
         gc.stats.minor_cycles, gc.stats.major_cycles, gc.stats.peak_bytes, gc.stats.bytes,
         gc.stats.max_pause_ns / 1000., gc.stats.max_minor_ns / 1000., gc.stats.max_major_pause_ns / 1000., gc.stats.max_heap_wait_ns / 1000.,
         gc.stats.max_pause_cpu_ns / 1000., gc.stats.cpu_at_worst_pause_ns / 1000.,
-        gc.stats.max_mark_start_ns / 1000., gc.stats.max_mark_end_ns / 1000.);
+        gc.stats.max_mark_start_ns / 1000., gc.stats.max_mark_end_ns / 1000.,
+        gc.cpu_at_worst_mark_start_ns / 1000., gc.cpu_at_worst_mark_end_ns / 1000.,
+        gc.wall_at_max_pause_cpu_ns / 1000., gc.path_at_max_pause_cpu ? gc.path_at_max_pause_cpu : "none");
 }
 
 // Only the mutator starts a cycle; an idle worker cannot access the heap.
@@ -1481,10 +1517,10 @@ NaValue na_array_slice(NaValue array, size_t first, size_t last) {
     NaObj *copy = result.as.p;
     memcpy(copy->data.elements, obj->data.elements + first, count * sizeof(NaPayload));
     memcpy(copy->element_tags, obj->element_tags + first, count);
-    if (!atomic_load_explicit(&obj->array_has_refs, memory_order_relaxed)) return result;
+    if (!atomic_load_explicit(&obj->collection_has_refs, memory_order_relaxed)) return result;
     const uint8_t *first_ref = memchr(copy->element_tags, NA_REF, count);
     if (!first_ref) return result;
-    atomic_store_explicit(&copy->array_has_refs, true, memory_order_relaxed);
+    atomic_store_explicit(&copy->collection_has_refs, true, memory_order_relaxed);
     if (gc.mark_generation != 0) {
         for (size_t i = (size_t)(first_ref - copy->element_tags); i < count; i++)
             if (copy->element_tags[i] == NA_REF) publish_edge((NaValue){NA_REF, copy->data.elements[i]});
@@ -1508,7 +1544,7 @@ NaValue na_array(const NaValue *items, size_t count) {
     } else if (count) memset(copy, 0, bytes);
     bool locked = lock_allocation();
     NaObj *obj = allocate(ARRAY, 0);
-    atomic_init(&obj->array_has_refs, references);
+    atomic_init(&obj->collection_has_refs, references);
     obj->length = count;
     obj->capacity = count;
     gc.nursery_edges += count;
@@ -1544,8 +1580,8 @@ NaValue na_append(NaValue array, NaValue value) {
     }
     if (obj->generation == gc.generation) gc.nursery_edges++;
     if ((uint64_t)value.tag > NA_REF) na_fail("invalid value tag");
-    if (value.tag == NA_REF && !atomic_load_explicit(&obj->array_has_refs, memory_order_relaxed))
-        atomic_store_explicit(&obj->array_has_refs, true, memory_order_relaxed);
+    if (value.tag == NA_REF && !atomic_load_explicit(&obj->collection_has_refs, memory_order_relaxed))
+        atomic_store_explicit(&obj->collection_has_refs, true, memory_order_relaxed);
     obj->element_tags[length] = (uint8_t)value.tag;
     obj->data.elements[length] = value.as;
     atomic_store_explicit(&obj->length, length + 1, memory_order_release);
@@ -1576,6 +1612,7 @@ size_t na_record_id(NaValue value) {
 NaValue na_record(size_t shape) {
     bool locked = lock_allocation();
     NaObj *obj = allocate(MAP, 0);
+    atomic_init(&obj->collection_has_refs, false);
     obj->record_shape = shape;
     if (locked) pthread_mutex_unlock(&gc.allocation);
     return (NaValue){NA_REF, {.p = obj}};
@@ -1586,6 +1623,7 @@ NaValue na_map(void) { return na_record(SIZE_MAX); }
 NaValue na_set(void) {
     bool locked = lock_allocation();
     NaObj *obj = allocate(SET, 0);
+    atomic_init(&obj->collection_has_refs, false);
     if (locked) pthread_mutex_unlock(&gc.allocation);
     return (NaValue){NA_REF, {.p = obj}};
 }
@@ -1787,6 +1825,9 @@ NaValue na_set_index(NaValue container, NaValue key, NaValue value) {
             obj->length++;
             if (obj->generation == gc.generation) gc.nursery_edges += 2;
         }
+        if ((key.tag == NA_REF || value.tag == NA_REF) &&
+                !atomic_load_explicit(&obj->collection_has_refs, memory_order_relaxed))
+            atomic_store_explicit(&obj->collection_has_refs, true, memory_order_relaxed);
         *entry = (Entry){hash, key, value};
         index = (size_t)(entry - obj->data.entries);
         write_barrier(obj, index, key);
@@ -1890,6 +1931,8 @@ NaValue na_number_cast(NaValue value, int width) {
         na_fail("invalid numeric width");
     if (value.tag == NA_NIL) return value;
     if (width < 0) {
+        // A binary64 intermediate can round an i64 onto a binary32 midpoint.
+        if (width == -32 && value.tag == NA_INT) return na_float((float)value.as.i);
         double n = number(value);
         return na_float(width == -32 ? (double)(float)n : n);
     }

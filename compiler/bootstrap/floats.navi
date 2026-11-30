@@ -43,6 +43,21 @@ func main() {
     const tiny: f32 = -1e-9999
     print(copysign(1, tiny))
     print(rounded(16_777_219) == 16_777_220.0)
+    // The nearest binary32 value differs across this midpoint even when binary64 loses the last bit.
+    const near:i64 = 18014399583223809
+    const upper:i64 = 18014400656965632
+    const lower:i64 = 18014398509481984
+    if rounded(near) as i64 != upper || (-near as f32) as i64 != -upper ||
+        rounded(near-1) as i64 != lower || ((near as f64) as f32) as i64 != lower {
+        panic("integer-to-f32 rounding")
+    }
+    const unit:f32 = 1
+    let mixed:f32 = 0
+    mixed += near
+    if mixed as i64 != upper || (near/unit) as i64 != upper || (near**unit) as i64 != upper ||
+        (unit * -near) as i64 != -upper || near >= mixed || (near as f64) >= mixed {
+        panic("mixed f32 arithmetic or comparison")
+    }
     print(roundedInt(127))
     print(fabsf(-1.25))
     print(ldexpf(1.25, 3))
