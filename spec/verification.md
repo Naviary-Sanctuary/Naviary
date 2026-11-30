@@ -17,13 +17,13 @@ The Rust compiler accepts `.navi` and `.nv` source, resolves a module graph and 
 
 ## Current verification results
 
-At `7e0574ab`, ARM64 macOS and Linux passed three local rounds. Each round exercised 65 Rust tests, all 138 public probes with both compilers, 509 invalid-source diagnostics, 40 package checks, C interoperation, GC root lifetimes, LLVM linking and native examples. The three self-hosted stages produced identical C and native bytes. [Local evidence](measurements/bootstrap-7e0574ab.zip)
+At `34fc3094`, ARM64 macOS and Linux each passed three complete rounds. Each round covered 65 Rust tests, all 138 public probes with both compilers, 515 invalid-source diagnostics, 47 package checks, C interoperation, native roadmap examples, GC roots and LLVM verification. The three self-hosted stages generated identical C and native bytes. [Local inputs and results](measurements/bootstrap-34fc3094.zip)
 
-The six-runner qualification completed all three 64-bit language rounds on 6/6 hosts. The separate 32-bit Windows step ended in `success` with 3/3 paired public inventories, 3/3 DLL checks and 6/6 heap processes. Naviary and Go ran the same task service. The archive contains 540 graph samples, 18 Naviary services and 18 Go services. [Native run](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46313352017) · [Raw logs and independent checks](measurements/native-gc-46313352017.zip)
+All three 64-bit language rounds completed on 6/6 native hosts. PE32 on the Windows x86-64 runner recorded 3/3 paired public inventories, 3/3 DLL checks and 6/6 heap processes. [Native run](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46320853872) · [Raw evidence](measurements/native-gc-46320853872.zip)
 
-Additional local checks built and compared 209 language and GC lifetime programs and 136 pipeline and argument-order programs three times using the two exact macOS compilers. The 32-bit Windows executables were also exercised under Wine. Target-dependent diagnostics were checked against the `int` width of the compiler under test. [Inputs and results](measurements/bootstrap-7e0574ab.zip)
+Both exact macOS front ends checked 209 language and GC lifetime cases, 136 ordered calls, 350 integer calculations and 68 optional-task cases at three settings. A separate shared-task case used 32 readers. The formatter preserved the generated C for 328 accepted test programs in three passes. The 51 other inputs stayed rejected. The local evidence also covers 32-bit Windows under Wine and 32-bit Linux ARMv7 under QEMU. [Independent checks](measurements/bootstrap-34fc3094.zip)
 
-The preceding `fcc38c98` run passed all six standalone collector gates and one of six service gates. Its PE32 fixture rejected the canonical 32-bit type spelling after the CLI passed its first 138 probes. [Earlier results](https://github.com/Naviary-Sanctuary/Naviary/blob/890df1d74a530e867792dbaa64fafc32081e3e3e/spec/verification.md)
+At the preceding `7e0574ab` qualification, six hosts passed the 64-bit language checks. The Windows x86-64 host passed the additional PE32 tests. All six hosts passed the isolated collector gate and one satisfied the service gate. [Previous results](https://github.com/Naviary-Sanctuary/Naviary/blob/21ebd266c9735f91367f67913dc922e7fff9fef6/spec/verification.md)
 
 ### Earlier 49848070 verification
 

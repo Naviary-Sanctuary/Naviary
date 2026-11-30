@@ -80,13 +80,15 @@ compiler/bootstrap/verify.sh compiler/target/release/naviary
 
 ## 자체 컴파일러와 CLI의 현재 범위
 
-커밋 `7e0574ab`의 macOS·Linux ARM64에서 두 컴파일러가 공개 명세 138개, 잘못된 입력 509개, 패키지 검사 40개를 각각 세 번 통과했습니다. 독립된 64비트 네이티브 러너에서는 6/6곳에서 세 회차 공개 검사를 완료했습니다. [로컬 증빙](measurements/bootstrap-7e0574ab.zip) · [공식 러너별 결과](measurements/native-gc-46313352017.zip)
+`34fc3094`의 macOS·Linux ARM64에서 두 컴파일러가 공개 명세 138개, 오류 소스 515개, 패키지 검사 47개를 세 번씩 통과했습니다. 독립된 64비트 네이티브 러너에서는 6/6곳에서 양쪽 공개 명세를 세 번 통과했습니다. [로컬 증빙](measurements/bootstrap-34fc3094.zip) · [러너별 원자료](measurements/native-gc-46320853872.zip)
 
-제네릭 고정 인자와 가변 인자에 배열을 펼치는 경우, 커링, 옵셔널 메서드 파이프, 수신자가 캡처한 값, 타입을 추론해야 하는 빈 배열과 람다를 확인했습니다. 입력이 옵셔널 지역 변수의 상태를 바꾸면 수신자와 후속 인자는 새 상태로 검사하며, 수신자가 nil이면 호출 인자의 부작용도 생략합니다. 호출·흐름 136개를 두 컴파일러로 세 번씩 비교해 매회 105개 정상 실행, 의도한 실행 오류 4개, 정적 거부 27개를 확인했습니다. 언어 조합과 GC 수명 209개도 세 번씩 비교했습니다. 별도의 정수 연산 350개는 GC 임계값 세 가지에서 두 컴파일러 모두 기대값과 일치했습니다. [원문과 판정](measurements/bootstrap-7e0574ab.zip)
+`async bird?.feed(amount())`에서 수신자는 한 번 평가됩니다. 수신자가 nil이면 인자를 건너뛰고 완료된 태스크를 반환합니다. 다중 await, 부작용·캡처, 제네릭·가변·연쇄 호출, 암시·명시 반환의 68개 사례에서 두 컴파일러가 매회 정상 48개와 오류 20개를 확인했습니다. 32개 태스크가 같은 결과를 기다리는 시험까지 세 GC 설정의 414개 판정이 일치했습니다. [입력·출력·진단](measurements/bootstrap-34fc3094.zip)
 
-Windows x86-64의 추가 PE32 검사는 `success`였습니다. 한 회차에 두 컴파일러가 공개 명세 138개를 모두 통과한 횟수는 3/3, 부트스트랩 바이트 일치 3/3, DLL 검사 3/3, 힙 프로그램 실행 6/6이었습니다. [Windows 원로그](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46313352017/job/141504540873)
+LF, CRLF, 혼합 줄바꿈의 패키지 잠금 파일을 확인했습니다. 같은 빌드가 내보낸 UTF-8 문자열을 다른 모듈이 C ABI로 가져올 때 소유한 반환 버퍼를 관리 문자열에 복사한 후 해제합니다. 이 경로를 1,009회 실행한 macOS 검사에서 두 컴파일러 모두 누수가 0개였습니다. 외부 C 함수에서 빌려 온 포인터는 기존 소유권 규칙을 따릅니다. [테스트 원문과 결과](measurements/bootstrap-34fc3094.zip)
 
-자체 컴파일러는 표준 입력에서 소스를 읽고 C를 출력합니다. Rust CLI는 포매터, 테스트 실행, 패키지 명령과 C 헤더 생성도 제공합니다. [부트스트랩 사용법](../compiler/bootstrap/README.md) · [직전 커밋의 명세 대조](https://github.com/Naviary-Sanctuary/Naviary/blob/890df1d74a530e867792dbaa64fafc32081e3e3e/spec/conformance.md)
+Windows x86-64의 추가 PE32 검사는 `success`였습니다. 한 회차에 두 컴파일러가 공개 명세 138개를 모두 통과한 횟수는 3/3, 부트스트랩 바이트 일치 3/3, DLL 검사 3/3, 힙 프로그램 실행 6/6이었습니다. [Windows 원로그](https://github.com/Naviary-Sanctuary/Naviary/actions/runs/46320853872/job/141528404209)
+
+포매터, 테스트 실행기, 패키지 명령, C 헤더 생성은 Rust CLI가 제공합니다. 자체 컴파일러는 표준 입력에서 소스를 읽고 C를 출력합니다. [부트스트랩 사용법](../compiler/bootstrap/README.md) · [직전 결과](https://github.com/Naviary-Sanctuary/Naviary/blob/21ebd266c9735f91367f67913dc922e7fff9fef6/spec/conformance.md)
 
 ### 이전 49848070 결과
 
